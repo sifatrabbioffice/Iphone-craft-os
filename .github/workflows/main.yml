@@ -9,69 +9,53 @@ jobs:
   build-unsigned-ipa:
     runs-on: macos-latest
     timeout-minutes: 60
-
-    env:
-      CRAFTOS_REPO: https://github.com/Misakago/craft-os.git
-      # Optional: daemon-er https address
-      CRAFTOS_DAEMON_URL: ${{ secrets.CRAFTOS_DAEMON_URL }}
-
     steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Clone craft-os
-        run: git clone --depth 1 "$CRAFTOS_REPO" craft-os
-
-      - name: Install and build
-        working-directory: craft-os
+      - name: Create connect screen and config
         run: |
-          npm install
-          npm run build
-          test -d packages/web/dist
+          mkdir -p app/www && cd app
+          npm init -y >/dev/null
+          cat > www/index.html <<'HTML'
+          <!doctype html>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>CraftOS</title>
+          <body style="font:17px -apple-system;padding:80px 24px;background:#1c1b1f;color:#fff">
+          <h2>CraftOS</h2>
+          <p>Daemon link (https://...-7777.app.github.dev)</p>
+          <input id="u" type="url" autocapitalize="off" style="width:100%;font-size:17px;padding:12px;box-sizing:border-box">
+          <button id="go" style="margin-top:12px;font-size:17px;padding:12px 24px">Connect</button>
+          <script>
+            const u = document.getElementById('u');
+            try { u.value = localStorage.getItem('url') || ''; } catch (e) {}
+            document.getElementById('go').onclick = () => {
+              const v = u.value.trim();
+              if (!v.startsWith('https://')) return alert('https:// link dao');
+              try { localStorage.setItem('url', v); } catch (e) {}
+              location.href = v;
+            };
+          </script>
+          HTML
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.misakago.craftos",
+            "appName": "CraftOS",
+            "webDir": "www",
+            "server": { "allowNavigation": ["*.app.github.dev", "github.com", "*.github.com"] }
+          }
+          JSON
 
-      - name: Install Capacitor 8
-        working-directory: craft-os
-        run: npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/ios@8
-
-      - name: Apply patches (if any)
-        working-directory: craft-os
+      - name: Add iOS platform
+        working-directory: app
         run: |
-          if [ -d ../patches ]; then
-            cp -R ../patches .
-            npx patch-package
-          fi
-
-      - name: Create Capacitor config
-        working-directory: craft-os
-        run: |
-          cat > capacitor.config.ts <<'EOF'
-          import type { CapacitorConfig } from '@capacitor/cli';
-
-          const config: CapacitorConfig = {
-            appId: 'com.misakago.craftos',
-            appName: 'CraftOS',
-            webDir: 'packages/web/dist',
-            ios: { contentInset: 'always' },
-            // URL secret thakle daemon theke load hobe, na thakle bundled UI
-            ...(process.env.CRAFTOS_DAEMON_URL
-              ? { server: { url: process.env.CRAFTOS_DAEMON_URL } }
-              : {}),
-          };
-
-          export default config;
-          EOF
-
-      - name: Add and sync iOS
-        working-directory: craft-os
-        run: |
+          npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/ios@8
           npx cap add ios
-          npx cap sync ios
 
       - name: Build unsigned app
-        working-directory: craft-os
+        working-directory: app
         run: |
           xcodebuild build \
             -project ios/App/App.xcodeproj \
@@ -96,4 +80,4 @@ jobs:
           name: craftos-ios-unsigned-ipa
           path: ${{ runner.temp }}/CraftOS-unsigned.ipa
           if-no-files-found: error
-          retention-days: 14
+
