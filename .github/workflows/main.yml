@@ -1,9 +1,7 @@
-name: Build Unsigned iOS IPA (Patched)
+name: Build Unsigned iOS IPA
 
 on:
   push:
-    branches: [main]
-  pull_request:
     branches: [main]
   workflow_dispatch:
 
@@ -14,132 +12,69 @@ jobs:
 
     env:
       CRAFTOS_REPO: https://github.com/Misakago/craft-os.git
-      IOS_DEPLOYMENT_TARGET: "15.0"
-      APP_NAME: "CraftOS"
-      APP_BUNDLE_ID: "com.misakago.craftos"
-      NODE_VERSION: "22"
+      # Daemon-er https address (LLM API URL noy)
+      CRAFTOS_DAEMON_URL: ${{ secrets.CRAFTOS_DAEMON_URL }}
 
     steps:
-      - name: Checkout this repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: "22"
 
-      - name: Cache npm modules
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('**/package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-npm-
-
-      - name: Clone craft-os source code
+      - name: Check daemon URL
         run: |
-          git clone --depth 1 "$CRAFTOS_REPO" craft-os
-          cd craft-os
-          git rev-parse HEAD
+          case "$CRAFTOS_DAEMON_URL" in
+            https://*) echo "OK" ;;
+            *) echo "CRAFTOS_DAEMON_URL secret (https://...) set koro"; exit 1 ;;
+          esac
 
-      - name: Install Node.js dependencies
-        working-directory: craft-os
-        run: npm install
+      - name: Clone craft-os
+        run: git clone --depth 1 "$CRAFTOS_REPO" craft-os
 
-      - name: Build the web application (with API base injected)
-        working-directory: craft-os
-        env:
-          VITE_CRAFTOS_BASE_URL: ${{ secrets.CRAFTOS_BASE_URL }}
-          VITE_CRAFTOS_API_KEY: ${{ secrets.CRAFTOS_API_KEY }}
-        run: npm run build
-
-      - name: Verify web build output
+      - name: Install and build
         working-directory: craft-os
         run: |
-          if [ ! -d packages/web/dist ]; then
-            echo "packages/web/dist not found. Listing packages/ directory:"
-            ls -la packages/ || true
-            exit 1
-          fi
+          npm install
+          npm run build
+          test -d packages/web/dist
 
-      - name: Install Capacitor 8 packages
+      - name: Install Capacitor 8
         working-directory: craft-os
         run: npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/ios@8
 
-      - name: Apply @capacitor/ios cold-launch eval patch
+      - name: Apply patches (if any)
         working-directory: craft-os
         run: |
-          # The patch file must exist in the repository at:
-          #   patches/@capacitor%2Fios@8.x.x.patch
-          # If it does not exist yet, create it once with:
-          #   npx patch-package @capacitor/ios
-          # after manually applying the fix described in the PR.
-          if [ -d "patches" ]; then
+          if [ -d ../patches ]; then
+            cp -R ../patches .
             npx patch-package
-          else
-            echo "⚠️  patches/ directory not found."
-            echo "⚠️  Skipping patch-package. The cold-launch eval hang may persist."
-            echo "⚠️  Add the @capacitor/ios patch to your repository to fix it."
           fi
 
-      - name: Create Capacitor config (runtime mode + API base)
+      - name: Create Capacitor config
         working-directory: craft-os
         run: |
           cat > capacitor.config.ts <<'EOF'
-          import { CapacitorConfig } from '@capacitor/cli';
+          import type { CapacitorConfig } from '@capacitor/cli';
 
           const config: CapacitorConfig = {
             appId: 'com.misakago.craftos',
             appName: 'CraftOS',
             webDir: 'packages/web/dist',
-            ios: {
-              minVersion: '15.0',
-              contentInset: 'always',
-            },
-            // ── Critical for sideloaded builds ──
-            // The app must know where the CraftOS daemon lives.
-            // Set these secrets in GitHub → Settings → Secrets:
-            //   CRAFTOS_BASE_URL  (e.g. https://your-daemon.example.com)
-            //   CRAFTOS_API_KEY   (your API key)
-            server: {
-              url: process.env.CRAFTOS_BASE_URL || undefined,
-              cleartext: false,
-            },
-            plugins: {
-              // Some CraftOS builds read the API base from Capacitor plugin config.
-              CraftOS: {
-                apiBase: process.env.CRAFTOS_BASE_URL || '',
-                runtimeMode: 'local',
-              },
-            },
+            ios: { contentInset: 'always' },
+            server: { url: process.env.CRAFTOS_DAEMON_URL },
           };
 
           export default config;
           EOF
-          echo "--- capacitor.config.ts ---"
-          cat capacitor.config.ts
 
-      - name: Add iOS platform (Swift Package Manager)
-        working-directory: craft-os
-        run: npx cap add ios
-
-      - name: Sync Capacitor iOS platform
-        working-directory: craft-os
-        run: npx cap sync ios
-
-      - name: Resolve Swift Package dependencies
+      - name: Add and sync iOS
         working-directory: craft-os
         run: |
-          xcodebuild -resolvePackageDependencies \
-            -project ios/App/App.xcodeproj \
-            -scheme App
+          npx cap add ios
+          npx cap sync ios
 
-      - name: Show Xcode version and SDKs
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
-
-      - name: Build unsigned iOS app
+      - name: Build unsigned app
         working-directory: craft-os
         run: |
           xcodebuild build \
@@ -151,30 +86,16 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_ENTITLEMENTS="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            -quiet
+            CODE_SIGN_IDENTITY=""
 
-      - name: Package the unsigned IPA
+      - name: Package IPA
         run: |
-          products_dir="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos"
-          app_path="$(find "$products_dir" -maxdepth 1 -name '*.app' -type d | head -n 1)"
-          if [ -z "$app_path" ]; then
-            echo "No .app bundle found in $products_dir." >&2
-            ls -la "$products_dir" || true
-            exit 1
-          fi
-          echo "Found app: $app_path"
-          mkdir -p "$RUNNER_TEMP/unsigned-ipa/Payload"
-          cp -R "$app_path" "$RUNNER_TEMP/unsigned-ipa/Payload/"
-          cd "$RUNNER_TEMP/unsigned-ipa"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP"/DerivedData/Build/Products/Release-iphoneos/*.app "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
           zip -qry "$RUNNER_TEMP/CraftOS-unsigned.ipa" Payload
-          ls -lh "$RUNNER_TEMP/CraftOS-unsigned.ipa"
 
-      - name: Upload unsigned IPA as artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: craftos-ios-unsigned-ipa
           path: ${{ runner.temp }}/CraftOS-unsigned.ipa
