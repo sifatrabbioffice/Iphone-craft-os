@@ -14,9 +14,10 @@ jobs:
 
     env:
       CRAFTOS_REPO: https://github.com/Misakago/craft-os.git
-      IOS_DEPLOYMENT_TARGET: "16.0"
+      IOS_DEPLOYMENT_TARGET: "15.0"
       APP_NAME: "CraftOS"
       APP_BUNDLE_ID: "com.misakago.craftos"
+      NODE_VERSION: "22"
 
     steps:
       - name: Checkout this repository
@@ -25,7 +26,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Cache npm modules
         uses: actions/cache@v4
@@ -58,73 +59,56 @@ jobs:
             exit 1
           fi
 
-      - name: Install Capacitor packages
+      - name: Install Capacitor 8 packages
         working-directory: craft-os
-        run: npm install @capacitor/core @capacitor/cli @capacitor/ios
+        run: npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/ios@8
 
-      - name: Create Capacitor config with iOS deployment target
+      - name: Create Capacitor config
         working-directory: craft-os
         run: |
           cat > capacitor.config.ts <<'EOF'
           import { CapacitorConfig } from '@capacitor/cli';
+
           const config: CapacitorConfig = {
             appId: 'com.misakago.craftos',
             appName: 'CraftOS',
             webDir: 'packages/web/dist',
             ios: {
-              minVersion: '16.0',
+              minVersion: '15.0',
               contentInset: 'always',
             },
           };
+
           export default config;
           EOF
           echo "--- capacitor.config.ts ---"
           cat capacitor.config.ts
 
-      - name: Add iOS platform (tolerate pod install failure)
+      - name: Add iOS platform (Swift Package Manager)
         working-directory: craft-os
-        continue-on-error: true
-        run: npx cap add ios || echo "cap add ios failed — will fix Podfile next"
-
-      - name: Fix deployment target and reinstall CocoaPods
-        working-directory: craft-os
-        run: |
-          PODFILE="ios/App/Podfile"
-          if [ ! -f "$PODFILE" ]; then
-            echo "Podfile not found at $PODFILE" >&2
-            ls -la ios/App/ || true
-            exit 1
-          fi
-
-          # Update or insert the platform :ios line in Podfile
-          if grep -q "^platform :ios" "$PODFILE"; then
-            sed -i '' -E "s/^platform :ios, *'[^']*'/platform :ios, '${IOS_DEPLOYMENT_TARGET}'/" "$PODFILE"
-          else
-            printf "platform :ios, '%s'\n" "${IOS_DEPLOYMENT_TARGET}" | cat - "$PODFILE" > "$PODFILE.tmp" && mv "$PODFILE.tmp" "$PODFILE"
-          fi
-
-          # Update deployment target in the Xcode project
-          PBXPROJ="ios/App/App.xcodeproj/project.pbxproj"
-          if [ -f "$PBXPROJ" ]; then
-            sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = ${IOS_DEPLOYMENT_TARGET};/g" "$PBXPROJ"
-          fi
-
-          echo "--- Podfile ---"
-          cat "$PODFILE"
-
-          cd ios/App
-          rm -rf Pods Podfile.lock build
-          pod install --repo-update
+        run: npx cap add ios
 
       - name: Sync Capacitor iOS platform
         working-directory: craft-os
         run: npx cap sync ios
 
+      - name: Resolve Swift Package dependencies
+        working-directory: craft-os
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project ios/App/App.xcodeproj \
+            -scheme App
+
+      - name: Show Xcode version and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
       - name: Build unsigned iOS app
-        working-directory: craft-os/ios/App
+        working-directory: craft-os
         run: |
           xcodebuild build \
-            -workspace App.xcworkspace \
+            -project ios/App/App.xcodeproj \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
@@ -136,19 +120,7 @@ jobs:
             CODE_SIGN_ENTITLEMENTS="" \
             DEVELOPMENT_TEAM="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
-            | xcpretty || xcodebuild build \
-              -workspace App.xcworkspace \
-              -scheme App \
-              -configuration Release \
-              -sdk iphoneos \
-              -destination 'generic/platform=iOS' \
-              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-              CODE_SIGNING_ALLOWED=NO \
-              CODE_SIGNING_REQUIRED=NO \
-              CODE_SIGN_IDENTITY="" \
-              CODE_SIGN_ENTITLEMENTS="" \
-              DEVELOPMENT_TEAM="" \
-              PROVISIONING_PROFILE_SPECIFIER=""
+            -quiet
 
       - name: Package the unsigned IPA
         run: |
