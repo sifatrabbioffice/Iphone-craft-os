@@ -1,16 +1,16 @@
-name: Build Unsigned IPA (CraftOS)
+name: Build Unsigned iOS IPA
 
 on:
-  workflow_dispatch: {}        # ✅ ফাঁকা ম্যাপ, YAML সিনট্যাক্স সঠিক
   push:
-    branches: [ main ]
-    paths:
-      - 'packages/web/**'
-      - '.github/workflows/build-unsigned-ipa.yml'
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 jobs:
-  build-ipa:
-    runs-on: macos-14
+  build-unsigned-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -20,73 +20,59 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build web app
         run: npm run build
 
-      - name: Add Capacitor iOS platform (if not present)
+      - name: Install Capacitor
         run: |
-          if [ ! -d "ios" ]; then
-            npm install @capacitor/core @capacitor/cli @capacitor/ios
-            npx cap init craft-os com.craftos.app --web-dir dist
-            npx cap add ios
-          fi
+          npm install @capacitor/core @capacitor/cli @capacitor/ios
 
-      - name: Sync Capacitor iOS
+      - name: Initialize Capacitor
+        run: |
+          npx cap init "CraftOS" com.misakago.craftos --web-dir packages/web/dist
+
+      - name: Add iOS platform
+        run: npx cap add ios
+
+      - name: Sync iOS platform
         run: npx cap sync ios
 
-      - name: Disable code signing in Xcode project
+      - name: Build unsigned iOS app
+        working-directory: ios/App
         run: |
-          python3 - <<'PY'
-          import re, pathlib
-          pbx = pathlib.Path("ios/App/App.xcodeproj/project.pbxproj")
-          if not pbx.exists():
-              print("⚠️ project.pbxproj not found – skipping patch")
-              raise SystemExit(0)
-          txt = pbx.read_text()
-          txt = re.sub(r'CODE_SIGN_STYLE = Automatic;', 'CODE_SIGN_STYLE = Manual;', txt)
-          txt = re.sub(r'DEVELOPMENT_TEAM = [^;]*;', 'DEVELOPMENT_TEAM = "";', txt)
-          txt = re.sub(r'CODE_SIGN_IDENTITY = [^;]*;', 'CODE_SIGN_IDENTITY = "";', txt)
-          txt = re.sub(r'PROVISIONING_PROFILE_SPECIFIER = [^;]*;', 'PROVISIONING_PROFILE_SPECIFIER = "";', txt)
-          pbx.write_text(txt)
-          print("✅ Xcode project patched for unsigned build")
-          PY
-
-      - name: Archive unsigned iOS app
-        run: |
-          cd ios/App
-          xcodebuild archive \
+          xcodebuild build \
             -workspace App.xcworkspace \
             -scheme App \
             -configuration Release \
-            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY="" \
-            PROVISIONING_PROFILE="" \
-            DEVELOPMENT_TEAM="" \
-            -quiet
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
 
       - name: Package unsigned IPA
         run: |
-          set -euo pipefail
-          APP_PATH=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n1)
-          if [ -z "$APP_PATH" ]; then
-            echo "❌ কোনো .app ফাইল পাওয়া যায়নি"; exit 1
+          products_dir="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos"
+          app_path="$(find "$products_dir" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          if [ -z "$app_path" ]; then
+            echo "No .app bundle found in $products_dir." >&2
+            exit 1
           fi
-          echo "📦 Found app: $APP_PATH"
-          mkdir -p "$RUNNER_TEMP/Payload"
-          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
-          cd "$RUNNER_TEMP"
-          zip -r craft-os-unsigned.ipa Payload/
-          ls -lh craft-os-unsigned.ipa
+          mkdir -p "$RUNNER_TEMP/unsigned-ipa/Payload"
+          cp -R "$app_path" "$RUNNER_TEMP/unsigned-ipa/Payload/"
+          cd "$RUNNER_TEMP/unsigned-ipa"
+          zip -qry "$RUNNER_TEMP/CraftOS-unsigned.ipa" Payload
 
-      - name: Upload unsigned IPA artifact
+      - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: craft-os-unsigned-ipa
-          path: ${{ runner.temp }}/craft-os-unsigned.ipa
-          retention-days: 30
+          name: craftos-ios-unsigned-ipa
+          path: ${{ runner.temp }}/CraftOS-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
