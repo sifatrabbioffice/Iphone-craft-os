@@ -123,7 +123,6 @@ jobs:
           done
 
           # 3) Inside apps/, remove app-like dirs for unknown apps
-          #    (source bundled a sample app there — delete it)
           if [ -d "apps" ]; then
             for d in apps/*/; do
               [ -d "$d" ] || continue
@@ -158,7 +157,7 @@ jobs:
           find . -maxdepth 3 -type d | sort | head -150
 
       # ============================================================
-      # DOWNLOAD & EXTRACT ALL 16 APPS (unchanged logic)
+      # DOWNLOAD, EXTRACT & FLATTEN ALL 16 APPS
       # ============================================================
       - name: Download and extract offline apps
         working-directory: craft-os/packages/web/dist
@@ -220,8 +219,50 @@ jobs:
               exit 1
             fi
 
-            mkdir -p "${app}/${version}/web"
-            unzip -qo "$filename" -d "${app}/${version}/web"
+            # ─── Extract to temp, locate web root, flatten ───
+            tmpdir=$(mktemp -d)
+            unzip -qo "$filename" -d "$tmpdir"
+
+            echo "   zip layout (depth 4):"
+            find "$tmpdir" -maxdepth 4 | sed 's|^'"$tmpdir"'|     .|' | head -30
+
+            # Locate web root. Handles:
+            #   1) {tmp}/web/index.html
+            #   2) {tmp}/index.html
+            #   3) {tmp}/{app}-web-{version}/web/index.html   ← nested (current case)
+            #   4) {tmp}/anything.../web/index.html
+            webdir=""
+            if [ -f "$tmpdir/web/index.html" ]; then
+              webdir="$tmpdir/web"
+            elif [ -f "$tmpdir/index.html" ]; then
+              webdir="$tmpdir"
+            else
+              cand=$(find "$tmpdir" -maxdepth 5 -type f -path "*/web/index.html" 2>/dev/null | head -1)
+              [ -n "$cand" ] && webdir="$(dirname "$cand")"
+            fi
+
+            if [ -z "$webdir" ]; then
+              echo "❌ $app: no web/index.html found inside zip!"
+              find "$tmpdir" -maxdepth 5 | sed 's|^'"$tmpdir"'|     .|' | head -60
+              rm -rf "$tmpdir"
+              exit 1
+            fi
+
+            echo "   ✅ web root: ${webdir#$tmpdir}"
+
+            # Copy flattened contents into canonical path
+            target_dir="${app}/${version}/web"
+            mkdir -p "$target_dir"
+            cp -R "$webdir/." "$target_dir/"
+            rm -rf "$tmpdir"
+
+            # Verify
+            if [ ! -f "${target_dir}/index.html" ]; then
+              echo "❌ $app: after flatten, ${target_dir}/index.html missing!"
+              ls -la "$target_dir" || true
+              exit 1
+            fi
+            echo "   ✅ canonical entry: apps/${target_dir}/index.html"
 
             cat > "${app}/current.json" <<EOF
           {
@@ -233,7 +274,7 @@ jobs:
           }
           EOF
 
-            echo "   ✅ $app v${version} extracted"
+            echo "   ✅ $app v${version} extracted & flattened"
             echo "$app" >> /tmp/ok.txt
           done
 
@@ -250,6 +291,22 @@ jobs:
             echo "❌ Only $ok_count apps succeeded, minimum: ${MIN_REQUIRED_APPS}"
             exit 1
           fi
+
+          echo ""
+          echo "=========================================="
+          echo "Final app tree (canonical paths):"
+          for app in $APPS; do
+            if [ -d "$app" ]; then
+              hits=$(find "$app" -maxdepth 4 -type f -name "index.html" 2>/dev/null | head -3)
+              if [ -n "$hits" ]; then
+                echo "  $app:"
+                echo "$hits" | sed 's/^/    /'
+              else
+                echo "  $app: ⚠️  no index.html found"
+              fi
+            fi
+          done
+          echo "=========================================="
 
       # ============================================================
       # STEP: COMPATIBILITY PATHS (symlink + redirect)
@@ -302,7 +359,7 @@ jobs:
           done
 
       # ============================================================
-      # GENERATE MANIFEST (with latest-version sort)
+      # GENERATE MANIFEST
       # ============================================================
       - name: Generate offline apps manifest
         working-directory: craft-os/packages/web/dist/apps
@@ -366,7 +423,7 @@ jobs:
           cat manifest.json
 
       # ============================================================
-      # VERIFY MANIFEST + NO SAMPLES REMAIN
+      # VERIFY MANIFEST PATHS
       # ============================================================
       - name: Verify manifest paths exist on disk
         working-directory: craft-os/packages/web/dist
@@ -483,7 +540,7 @@ jobs:
           npx cap sync ios
 
       # ============================================================
-      # NEW: Verify apps actually got into iOS public folder
+      # VERIFY APPS INSIDE iOS BUNDLE
       # ============================================================
       - name: Verify apps in iOS bundle after sync
         working-directory: craft-os/ios/App/App/public
