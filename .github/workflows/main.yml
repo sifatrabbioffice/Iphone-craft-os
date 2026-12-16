@@ -1,12 +1,11 @@
-name: Build Unsigned iOS IPA from Release Zip
+name: Build Unsigned iOS IPA
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'Release tag where zip is uploaded'
-        required: true
-        default: 'v1.0.0'
 
 jobs:
   build-unsigned-ipa:
@@ -14,10 +13,10 @@ jobs:
     timeout-minutes: 60
 
     env:
+      CRAFTOS_REPO: https://github.com/Misakago/craft-os.git
       IOS_DEPLOYMENT_TARGET: "15.0"
       APP_NAME: "CraftOS"
       APP_BUNDLE_ID: "com.misakago.craftos"
-      RELEASE_TAG: ${{ github.event.inputs.release_tag }}
 
     steps:
       - name: Checkout this repo
@@ -28,19 +27,19 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Download zip from GitHub Release
+      - name: Cache npm modules
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Clone craft-os source
         run: |
-          echo "Downloading craft-os-main.zip from release ${RELEASE_TAG}..."
-          curl -L -o craft-os-main.zip \
-            "https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/craft-os-main.zip"
-          
-          if [ ! -f craft-os-main.zip ]; then
-            echo "Download failed!"
-            exit 1
-          fi
-          
-          unzip -q craft-os-main.zip
-          mv craft-os-main craft-os 2>/dev/null || true
+          git clone --depth 1 "$CRAFTOS_REPO" craft-os
+          cd craft-os
+          git rev-parse HEAD
           ls -la
 
       - name: Install dependencies
@@ -59,6 +58,8 @@ jobs:
             ls -la packages/ || true
             exit 1
           fi
+          echo "Web build found at packages/web/dist"
+          ls -la packages/web/dist/
 
       - name: Install Capacitor
         working-directory: craft-os
@@ -80,34 +81,43 @@ jobs:
           };
           export default config;
           EOF
+          echo "--- capacitor.config.ts ---"
           cat capacitor.config.ts
 
       - name: Add iOS platform
         working-directory: craft-os
         continue-on-error: true
-        run: npx cap add ios || echo "cap add ios failed"
+        run: npx cap add ios || echo "cap add ios failed — will fix manually"
 
-      - name: Fix deployment target and reinstall pods
+      - name: Fix Podfile and Xcode project
         working-directory: craft-os
         run: |
           PODFILE="ios/App/Podfile"
           if [ ! -f "$PODFILE" ]; then
-            echo "Podfile not found!" >&2
+            echo "Podfile not found at $PODFILE" >&2
+            ls -la ios/App/ || true
             exit 1
           fi
 
+          # Fix platform version in Podfile
           if grep -q "^platform :ios" "$PODFILE"; then
             sed -i '' -E "s/^platform :ios, *'[^']*'/platform :ios, '${IOS_DEPLOYMENT_TARGET}'/" "$PODFILE"
           else
             printf "platform :ios, '%s'\n" "${IOS_DEPLOYMENT_TARGET}" | cat - "$PODFILE" > "$PODFILE.tmp" && mv "$PODFILE.tmp" "$PODFILE"
           fi
 
+          # Fix deployment target in Xcode project
           PBXPROJ="ios/App/App.xcodeproj/project.pbxproj"
           if [ -f "$PBXPROJ" ]; then
             sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = ${IOS_DEPLOYMENT_TARGET};/g" "$PBXPROJ"
           fi
 
-          cd ios/App
+          echo "--- Podfile ---"
+          cat "$PODFILE"
+
+      - name: Install Pods
+        working-directory: craft-os/ios/App
+        run: |
           rm -rf Pods Podfile.lock build
           pod install --repo-update
 
@@ -150,9 +160,11 @@ jobs:
           products_dir="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos"
           app_path="$(find "$products_dir" -maxdepth 1 -name '*.app' -type d | head -n 1)"
           if [ -z "$app_path" ]; then
-            echo "No .app bundle found!" >&2
+            echo "No .app bundle found in $products_dir." >&2
+            ls -la "$products_dir" || true
             exit 1
           fi
+          echo "Found app: $app_path"
           mkdir -p "$RUNNER_TEMP/unsigned-ipa/Payload"
           cp -R "$app_path" "$RUNNER_TEMP/unsigned-ipa/Payload/"
           cd "$RUNNER_TEMP/unsigned-ipa"
@@ -166,3 +178,11 @@ jobs:
           path: ${{ runner.temp }}/CraftOS-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+      - name: Show output info
+        run: |
+          echo "=========================================="
+          echo "Build completed successfully!"
+          echo "IPA file: CraftOS-unsigned.ipa"
+          echo "Download from: Actions → This run → Artifacts"
+          echo "=========================================="
