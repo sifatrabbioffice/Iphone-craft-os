@@ -1,11 +1,47 @@
-name: Build Unsigned iOS IPA
+name: CraftOS All In One
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create devcontainer.json and commit
+        run: |
+          mkdir -p .devcontainer
+          cat > .devcontainer/devcontainer.json <<'JSON'
+          {
+            "name": "CraftOS",
+            "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+            "forwardPorts": [
+              7777
+            ],
+            "containerEnv": {
+              "CRAFTOS_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+              "CRAFTOS_MODEL": "gemini-flash-latest",
+              "CRAFTOS_INSTALL_PARTS": "web"
+            },
+            "secrets": {
+              "CRAFTOS_API_KEY": {
+                "description": "Gemini API key from aistudio.google.com/apikey"
+              }
+            },
+            "postCreateCommand": "git clone --depth 1 https://github.com/Misakago/craft-os.git ~/craft-os && cd ~/craft-os && sed -i 's/LOCAL_HOST\\.test(/okHost(/g; /^function trusted(/i const okHost = (h: string) => LOCAL_HOST.test(h) || h === process.env.CRAFTOS_ALLOW_HOST;' packages/daemon/src/server.ts && npm install && npm run build",
+            "postAttachCommand": "cd ~/craft-os && CRAFTOS_ALLOW_HOST=$CODESPACE_NAME-7777.$GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN npm run start -w @craft-os/daemon"
+          }
+          JSON
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .devcontainer/devcontainer.json
+          git diff --cached --quiet || git commit -m "Add devcontainer for CraftOS"
+          git push
+
   build-unsigned-ipa:
     runs-on: macos-latest
     timeout-minutes: 60
@@ -81,3 +117,15 @@ jobs:
           path: ${{ runner.temp }}/CraftOS-unsigned.ipa
           if-no-files-found: error
 
+# ---------------- হাতে করতে হবে (Action এগুলো করে না) ----------------
+# 1. https://aistudio.google.com/apikey থেকে key নাও
+# 2. Settings > Secrets and variables > Codespaces: CRAFTOS_API_KEY
+# 3. Code > Codespaces > Create codespace
+# 4. Ports > 7777 এর link কপি করো
+# 5. IPA artifact নামিয়ে sign করে iPhone এ install করো, app এ link দাও
+#    অথবা IPA ছাড়া: Safari তে link > Share > Add to Home Screen
+#
+# পরে চাইলে CLI দিয়ে codespace বানানো (personal access token লাগবে):
+#   - run: gh codespace create --repo "$GITHUB_REPOSITORY" --branch main --machine basicLinux32gb
+#     env:
+#       GH_TOKEN: ${{ secrets.CODESPACE_PAT }}
