@@ -32,14 +32,13 @@ jobs:
           download_app() {
             local app="$1"
 
-            # --- 1) Try SHA256SUMS.txt fast-path -------------------------------
+            # --- 1) SHA256SUMS.txt fast-path ---
             if curl -fsSL "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/SHA256SUMS.txt" \
                  -o "/tmp/${app}-sums.txt" 2>/dev/null; then
               local line=""
               line=$(grep -iE "${app}.*web.*\.zip" "/tmp/${app}-sums.txt" | head -1 || true)
-              [ -z "$line" ] && line=$(grep -iE "web.*\.zip"          "/tmp/${app}-sums.txt" | head -1 || true)
-              [ -z "$line" ] && line=$(grep -iE "\.zip"               "/tmp/${app}-sums.txt" | head -1 || true)
-
+              [ -z "$line" ] && line=$(grep -iE "web.*\.zip"     "/tmp/${app}-sums.txt" | head -1 || true)
+              [ -z "$line" ] && line=$(grep -iE "\.zip"          "/tmp/${app}-sums.txt" | head -1 || true)
               if [ -n "$line" ]; then
                 local filename expected actual
                 filename=$(echo "$line" | awk '{print $NF}' | tr -d '*')
@@ -48,61 +47,42 @@ jobs:
                      -o "/tmp/${app}.zip" 2>/dev/null; then
                   actual=$(shasum -a 256 "/tmp/${app}.zip" | awk '{print $1}')
                   if [ "$actual" = "$expected" ]; then
-                    echo "  via SHA256SUMS: $filename"
-                    return 0
+                    echo "  via SHA256SUMS: $filename"; return 0
                   fi
-                  echo "  SHA256 mismatch via sums, trying API"
                 fi
               fi
             fi
 
-            # --- 2) GitHub Releases API fallback --------------------------------
+            # --- 2) Releases API fallback (walks up to 20 releases) ---
             local rels
             rels=$(curl -fsSL "https://api.github.com/repos/${GITHUB_OWNER}/${app}/releases?per_page=20" 2>/dev/null || echo '[]')
-
             local out
             out=$(echo "$rels" | python3 -c '
           import json, sys
-          try:
-              rels = json.load(sys.stdin)
-          except Exception:
-              sys.exit(0)
+          try: rels = json.load(sys.stdin)
+          except Exception: sys.exit(0)
           for rel in rels:
               if rel.get("draft"): continue
               assets = rel.get("assets", [])
-              zip_url = None
-              sums_url = None
+              zip_url = None; sums_url = None
               for a in assets:
                   n = a["name"].lower()
                   if n.endswith(".zip") and "web" in n:
-                      zip_url = a["browser_download_url"]
-                      break
-              if not zip_url:
-                  continue
+                      zip_url = a["browser_download_url"]; break
+              if not zip_url: continue
               for a in assets:
                   n = a["name"].lower()
                   if n.endswith(".txt") and ("sha" in n or "checksum" in n or "sum" in n):
-                      sums_url = a["browser_download_url"]
-                      break
-              print(zip_url)
-              print(sums_url or "")
-              sys.exit(0)
+                      sums_url = a["browser_download_url"]; break
+              print(zip_url); print(sums_url or ""); sys.exit(0)
           ')
-
             local zip_url sums_url
             zip_url=$(echo "$out" | sed -n '1p')
             sums_url=$(echo "$out" | sed -n '2p')
-
-            if [ -z "$zip_url" ]; then
-              echo "  no web zip in any release"
-              return 1
-            fi
+            [ -z "$zip_url" ] && { echo "  no web zip in any release"; return 1; }
 
             echo "  downloading $zip_url"
-            if ! curl -fsSL "$zip_url" -o "/tmp/${app}.zip" 2>/dev/null; then
-              echo "  download failed"
-              return 1
-            fi
+            curl -fsSL "$zip_url" -o "/tmp/${app}.zip" 2>/dev/null || { echo "  download failed"; return 1; }
 
             if [ -n "$sums_url" ]; then
               curl -fsSL "$sums_url" -o "/tmp/${app}-sums.txt" 2>/dev/null || true
@@ -113,38 +93,27 @@ jobs:
                 if [ -n "$line" ]; then
                   expected=$(echo "$line" | awk '{print $1}')
                   actual=$(shasum -a 256 "/tmp/${app}.zip" | awk '{print $1}')
-                  if [ "$actual" != "$expected" ]; then
-                    echo "  SHA256 mismatch"
-                    return 1
-                  fi
+                  [ "$actual" != "$expected" ] && { echo "  SHA256 mismatch"; return 1; }
                 fi
               fi
             fi
-
             return 0
           }
 
           for app in $APPS; do
             echo "== $app =="
-            if ! download_app "$app"; then
-              echo "$app" >> /tmp/skipped.txt
-              continue
-            fi
+            if ! download_app "$app"; then echo "$app" >> /tmp/skipped.txt; continue; fi
 
             rm -rf "/tmp/x-${app}" && mkdir -p "/tmp/x-${app}"
             if ! unzip -qo "/tmp/${app}.zip" -d "/tmp/x-${app}" 2>/dev/null; then
               echo "  unzip failed"; echo "$app" >> /tmp/skipped.txt; continue
             fi
-
             root=$(dirname "$(find "/tmp/x-${app}" -name index.html -not -path '*/node_modules/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)" 2>/dev/null || true)
             if [ -z "$root" ] || [ ! -f "$root/index.html" ]; then
               echo "  no index.html"; echo "$app" >> /tmp/skipped.txt; continue
             fi
-
-            mkdir -p "$app"
-            cp -R "$root"/. "$app"/
+            mkdir -p "$app"; cp -R "$root"/. "$app"/
             echo "$app" >> /tmp/ok.txt
-            echo "  OK"
           done
 
           echo "Succeeded: $(wc -l < /tmp/ok.txt)"; cat /tmp/ok.txt
@@ -157,29 +126,95 @@ jobs:
           json.dump(ok, open('../apps.json', 'w'))
           PY
 
+      - name: Fetch icons for all apps (multi-source)
+        run: |
+          set -euo pipefail
+          mkdir -p ios/Www/icons
+          cd ios/Www/icons
+
+          # --- Source 1: craft-os checkout ---
+          for d in \
+            "../../packages/web/public/icons" \
+            "../../_craft-os/packages/web/public/icons" \
+            "../../packages/web/icons" \
+            "../../_craft-os/packages/web/icons"; do
+            if [ -d "$d" ] && ls "$d"/*.png >/dev/null 2>&1; then
+              cp "$d"/*.png . 2>/dev/null || true
+              echo "Copied from $d"
+            fi
+          done
+
+          # --- Source 2: each app's own repo ---
+          for app in $APPS; do
+            if [ -f "${app}.png" ] && [ -s "${app}.png" ]; then
+              echo "OK ${app}.png (craft-os)"
+              continue
+            fi
+
+            found=0
+            for branch in main master develop; do
+              [ $found -eq 1 ] && break
+              for path in \
+                "icon.png" "app-icon.png" "icon-512.png" "icon-192.png" "logo.png" \
+                "public/icon.png" "public/icon-512.png" "public/icon-192.png" \
+                "public/apple-touch-icon.png" "public/logo.png" \
+                "public/icons/${app}.png" "public/icons/${app}-icon.png" \
+                "packages/web/public/icon.png" "packages/web/public/icons/${app}.png" \
+                "packages/web/public/icon-512.png" "packages/web/public/logo.png" \
+                "web/icon.png" "web/public/icon.png" "web/public/icons/${app}.png" \
+                "web/src/assets/icon.png" "web/src/icon.png" \
+                "assets/icon.png" "assets/icons/${app}.png" "assets/logo.png" \
+                "static/icon.png" "src/assets/icon.png" "src/icon.png" \
+                "src-tauri/icons/icon.png" "docs/icon.png" "images/icon.png" \
+                "resources/icon.png"; do
+                url="https://raw.githubusercontent.com/${GITHUB_OWNER}/${app}/${branch}/${path}"
+                if curl -fsSL --connect-timeout 5 "$url" -o "/tmp/ic-${app}.png" 2>/dev/null; then
+                  if file "/tmp/ic-${app}.png" | grep -qi "PNG"; then
+                    cp "/tmp/ic-${app}.png" "${app}.png"
+                    echo "OK ${app}.png (${branch}/${path})"
+                    found=1; break
+                  fi
+                fi
+              done
+            done
+
+            # --- Source 3: inside the extracted web build ---
+            if [ $found -eq 0 ] && [ -d "/tmp/x-${app}" ]; then
+              found_file=$(find "/tmp/x-${app}" -maxdepth 5 -type f \( \
+                -iname "${app}.png" -o -iname "icon.png" -o -iname "apple-touch-icon.png" \
+                -o -iname "logo.png" -o -iname "favicon*.png" -o -iname "icon-512.png" \
+                \) 2>/dev/null | head -1 || true)
+              if [ -n "$found_file" ]; then
+                cp "$found_file" "${app}.png"
+                echo "OK ${app}.png (from zip)"
+                found=1
+              fi
+            fi
+
+            [ $found -eq 0 ] && echo "MISSING ${app}"
+          done
+
+          echo ""
+          echo "=== Icon summary ==="
+          ls -1 *.png 2>/dev/null | wc -l | xargs echo "Icons available:"
+          ls -1 *.png 2>/dev/null || true
+
       - name: Create iOS app
         run: |
           set -e
           cd ios
           mkdir -p Assets.xcassets/AppIcon.appiconset
 
-          # --- locate icon source, but don't die if it's absent ---------------
-          ICON_SRC=""
-          for d in \
-            "../packages/web/public/icons" \
-            "../_craft-os/packages/web/public/icons" \
-            "../packages/web/icons" \
-            "../_craft-os/packages/web/icons"; do
-            if [ -d "$d" ] && ls "$d"/*.png >/dev/null 2>&1; then ICON_SRC="$d"; break; fi
-          done
-          echo "ICON_SRC=${ICON_SRC:-<none>}"
-
-          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC/designcraft.png" ]; then
-            sips -z 1024 1024 "$ICON_SRC/designcraft.png" --out Assets.xcassets/AppIcon.appiconset/icon.png
-          elif [ -n "$ICON_SRC" ]; then
-            first=$(ls "$ICON_SRC"/*.png | head -1)
+          # --- App icon: prefer designcraft, else first available, else fallback ---
+          if [ -f "Www/icons/designcraft.png" ] && [ -s "Www/icons/designcraft.png" ]; then
+            sips -z 1024 1024 Www/icons/designcraft.png --out Assets.xcassets/AppIcon.appiconset/icon.png
+            echo "AppIcon from designcraft.png"
+          elif [ "$(ls Www/icons/*.png 2>/dev/null | wc -l | tr -d ' ')" -gt 0 ]; then
+            first=$(ls Www/icons/*.png | head -1)
             sips -z 1024 1024 "$first" --out Assets.xcassets/AppIcon.appiconset/icon.png
+            echo "AppIcon from $first"
           else
+            echo "AppIcon: generating fallback"
             python3 <<'PY'
           import struct, zlib
           def chunk(t, d):
@@ -197,24 +232,39 @@ jobs:
           {"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
           JSON
 
-          # --- launcher icons (best effort; HTML falls back when missing) -----
-          mkdir -p Www/icons
-          if [ -n "$ICON_SRC" ]; then cp "$ICON_SRC"/*.png Www/icons/ 2>/dev/null || true; fi
-
-          # --- launcher HTML: full-bleed background, safe-area-safe content ---
+          # --- Launcher HTML: iPhone 15 Pro Max tuned, safe-area-safe, touch-friendly ---
           cat > Www/index.html <<'HTML'
           <!doctype html><html><head><meta charset="utf-8">
-          <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+          <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
+          <meta name="theme-color" content="#0f172a">
+          <meta name="apple-mobile-web-app-capable" content="yes">
+          <meta name="format-detection" content="telephone=no">
           <title>CraftOS</title>
           <style>
-            html,body{height:100%;margin:0;background:#0f172a}
-            body{font-family:-apple-system,sans-serif;color:#fff;box-sizing:border-box;padding:0 16px 16px}
-            h1{font-size:22px;margin:20px 4px}
+            :root {
+              --safe-top: env(safe-area-inset-top, 0px);
+              --safe-bot: env(safe-area-inset-bottom, 0px);
+              --safe-l:   env(safe-area-inset-left, 0px);
+              --safe-r:   env(safe-area-inset-right, 0px);
+              --bg: #0f172a;
+            }
+            html,body{height:100%;margin:0;background:var(--bg)}
+            body{
+              font-family:-apple-system,sans-serif;color:#fff;box-sizing:border-box;
+              padding: 0 calc(16px + var(--safe-r)) 16px calc(16px + var(--safe-l));
+              -webkit-tap-highlight-color: transparent;
+              -webkit-touch-callout: none;
+              -webkit-user-select: none; user-select: none;
+              touch-action: manipulation;
+            }
+            h1{font-size:22px;margin:20px 4px 16px}
             .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
             .app{color:#fff;text-decoration:none;text-align:center;font-size:12px}
             .icon{position:relative;width:100%;aspect-ratio:1;border-radius:22%;margin-bottom:6px;
                   overflow:hidden;display:flex;align-items:center;justify-content:center;
-                  font-size:36px;font-weight:700;color:#fff}
+                  font-size:36px;font-weight:700;color:#fff;
+                  transition: transform .08s ease-out}
+            .app:active .icon{transform: scale(0.94)}
             .icon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
           </style></head><body>
           <h1>CraftOS</h1><div class="grid" id="g"></div>
@@ -312,9 +362,15 @@ jobs:
                   let cfg = WKWebViewConfiguration()
                   cfg.allowsInlineMediaPlayback = true
                   cfg.mediaTypesRequiringUserActionForPlayback = []
+                  cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
                   let v = WKWebView(frame: .zero, configuration: cfg)
                   v.allowsBackForwardNavigationGestures = true
+                  v.allowsLinkPreview = false
                   v.scrollView.contentInsetAdjustmentBehavior = .never
+                  v.scrollView.isScrollEnabled = true
+                  v.scrollView.bounces = true
+                  v.scrollView.alwaysBounceVertical = true
+                  v.scrollView.isMultipleTouchEnabled = false
                   v.isOpaque = false
                   v.backgroundColor = kBgUI
                   v.scrollView.backgroundColor = kBgUI
@@ -330,9 +386,12 @@ jobs:
               var body: some Scene {
                   WindowGroup {
                       ZStack {
-                          // Full-bleed background — extends under Dynamic Island & home bar
+                          // Background fills physical screen — extends under
+                          // Dynamic Island (59pt) and home indicator (34pt)
                           kBg.ignoresSafeArea()
-                          // Web content is automatically inset to the safe area
+                          // Web content lives INSIDE the safe area —
+                          // SwiftUI insets the webview automatically so
+                          // nothing sits under the notch or home bar.
                           Web()
                       }
                       .preferredColorScheme(.dark)
