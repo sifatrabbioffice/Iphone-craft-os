@@ -1,0 +1,62 @@
+name: Build & Deploy CraftOS to WiFi Router
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:   # ম্যানুয়ালি চালানোর জন্য
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # ১. রিপোজিটরি চেকআউট
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ২. Node.js সেটআপ (রিপোতে Node >= 20 প্রয়োজন)
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      # ৩. ডিপেন্ডেন্সি ইনস্টল
+      - name: Install dependencies
+        run: npm ci
+
+      # ৪. ওয়েব অ্যাপ বিল্ড (Vite → dist/)
+      - name: Build web app
+        run: npm run build -w @craft-os/web
+
+      # ৫. বিল্ড আর্টিফ্যাক্ট আপলোড (ঐচ্ছিক, ডিবাগging-এর জন্য)
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: craft-os-web
+          path: packages/web/dist
+
+      # ৬. রাউটারে SSH/SCP ডিপ্লয়
+      #    রাউটারের IP, ইউজারনেম, পাসওয়ার্ড/কি GitHub Secrets-এ সংরক্ষণ করতে হবে
+      - name: Deploy to WiFi Router via SCP
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.ROUTER_HOST }}
+          username: ${{ secrets.ROUTER_USER }}
+          password: ${{ secrets.ROUTER_PASSWORD }}   # অথবা key: ${{ secrets.ROUTER_SSH_KEY }}
+          port: ${{ secrets.ROUTER_PORT }}           # ডিফল্ট 22
+          source: "packages/web/dist/**"
+          target: "/www/craft-os"                   # OpenWrt-এর ওয়েব রুট (uhttpd)
+          strip_components: 3                       # dist/ ফোল্ডারের ভেতরের ফাইলগুলো সরাসরি target-এ বসবে
+
+      # ৭. (ঐচ্ছিক) রাউটারে সার্ভিস রিস্টার্ট বা পারমিশন ফিক্স
+      - name: Restart web server on router (optional)
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.ROUTER_HOST }}
+          username: ${{ secrets.ROUTER_USER }}
+          password: ${{ secrets.ROUTER_PASSWORD }}
+          port: ${{ secrets.ROUTER_PORT }}
+          script: |
+            # OpenWrt-এ সাধারণত uhttpd চলে; প্রয়োজনে রিস্টার্ট করুন
+            /etc/init.d/uhttpd restart
