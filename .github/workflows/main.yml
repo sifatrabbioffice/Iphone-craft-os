@@ -1,62 +1,104 @@
-name: Build & Deploy CraftOS to WiFi Router
+name: Build Unsigned IPA (CraftOS)
 
 on:
+  workflow_dispatch:          # ম্যানুয়ালি চালানোর জন্য
   push:
     branches: [ main ]
-  workflow_dispatch:   # ম্যানুয়ালি চালানোর জন্য
+    paths:
+      - 'packages/web/**'
+      - '.github/workflows/build-unsigned-ipa.yml'
 
 jobs:
-  build-and-deploy:
-    runs-on: ubuntu-latest
+  build-ipa:
+    runs-on: macos-14        # macOS রানার আবশ্যক (Xcode প্রয়োজন)
 
     steps:
       # ১. রিপোজিটরি চেকআউট
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ২. Node.js সেটআপ (রিপোতে Node >= 20 প্রয়োজন)
+      # ২. Node.js সেটআপ (Quick Start অনুযায়ী Node >= 20)
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
       # ৩. ডিপেন্ডেন্সি ইনস্টল
       - name: Install dependencies
-        run: npm ci
+        run: npm install
 
-      # ৪. ওয়েব অ্যাপ বিল্ড (Vite → dist/)
+      # ৪. ওয়েব অ্যাপ বিল্ড (Vite → packages/web/dist)
       - name: Build web app
-        run: npm run build -w @craft-os/web
+        run: npm run build
 
-      # ৫. বিল্ড আর্টিফ্যাক্ট আপলোড (ঐচ্ছিক, ডিবাগging-এর জন্য)
-      - name: Upload build artifact
+      # ৫. Capacitor iOS প্ল্যাটফর্ম যোগ করা (যদি আগে থেকে না থাকে)
+      - name: Add Capacitor iOS platform
+        run: |
+          if [ ! -d "ios" ]; then
+            npm install @capacitor/core @capacitor/cli @capacitor/ios
+            npx cap init craft-os com.craftos.app --web-dir dist
+            npx cap add ios
+          fi
+
+      # ৬. ওয়েব বিল্ড iOS প্রজেক্টে সিঙ্ক
+      - name: Sync Capacitor iOS
+        run: npx cap sync ios
+
+      # ৭. Xcode প্রজেক্টে কোড সাইনিং নিষ্ক্রিয় করা
+      - name: Disable code signing in Xcode project
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          pbx = pathlib.Path("ios/App/App.xcodeproj/project.pbxproj")
+          if not pbx.exists():
+              print("⚠️ project.pbxproj not found – skipping patch")
+              raise SystemExit(0)
+          txt = pbx.read_text()
+          # অটোমেটিক সাইনিং বন্ধ করে ম্যানুয়ালে সেট করা
+          txt = re.sub(r'CODE_SIGN_STYLE = Automatic;', 'CODE_SIGN_STYLE = Manual;', txt)
+          # টিম আইডি ও আইডেন্টিটি খালি করা
+          txt = re.sub(r'DEVELOPMENT_TEAM = [^;]*;', 'DEVELOPMENT_TEAM = "";', txt)
+          txt = re.sub(r'CODE_SIGN_IDENTITY = [^;]*;', 'CODE_SIGN_IDENTITY = "";', txt)
+          txt = re.sub(r'PROVISIONING_PROFILE_SPECIFIER = [^;]*;', 'PROVISIONING_PROFILE_SPECIFIER = "";', txt)
+          pbx.write_text(txt)
+          print("✅ Xcode project patched for unsigned build")
+          PY
+
+      # ৮. আনসাইনড আর্কাইভ তৈরি
+      - name: Archive unsigned iOS app
+        run: |
+          cd ios/App
+          xcodebuild archive \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE="" \
+            DEVELOPMENT_TEAM="" \
+            -quiet
+
+      # ৯. .app বের করে IPA প্যাকেজিং
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n1)
+          if [ -z "$APP_PATH" ]; then
+            echo "❌ কোনো .app ফাইল পাওয়া যায়নি"; exit 1
+          fi
+          echo "📦 Found app: $APP_PATH"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -r craft-os-unsigned.ipa Payload/
+          ls -lh craft-os-unsigned.ipa
+
+      # ১০. আর্টিফ্যাক্ট আপলোড
+      - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: craft-os-web
-          path: packages/web/dist
-
-      # ৬. রাউটারে SSH/SCP ডিপ্লয়
-      #    রাউটারের IP, ইউজারনেম, পাসওয়ার্ড/কি GitHub Secrets-এ সংরক্ষণ করতে হবে
-      - name: Deploy to WiFi Router via SCP
-        uses: appleboy/scp-action@v1
-        with:
-          host: ${{ secrets.ROUTER_HOST }}
-          username: ${{ secrets.ROUTER_USER }}
-          password: ${{ secrets.ROUTER_PASSWORD }}   # অথবা key: ${{ secrets.ROUTER_SSH_KEY }}
-          port: ${{ secrets.ROUTER_PORT }}           # ডিফল্ট 22
-          source: "packages/web/dist/**"
-          target: "/www/craft-os"                   # OpenWrt-এর ওয়েব রুট (uhttpd)
-          strip_components: 3                       # dist/ ফোল্ডারের ভেতরের ফাইলগুলো সরাসরি target-এ বসবে
-
-      # ৭. (ঐচ্ছিক) রাউটারে সার্ভিস রিস্টার্ট বা পারমিশন ফিক্স
-      - name: Restart web server on router (optional)
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.ROUTER_HOST }}
-          username: ${{ secrets.ROUTER_USER }}
-          password: ${{ secrets.ROUTER_PASSWORD }}
-          port: ${{ secrets.ROUTER_PORT }}
-          script: |
-            # OpenWrt-এ সাধারণত uhttpd চলে; প্রয়োজনে রিস্টার্ট করুন
-            /etc/init.d/uhttpd restart
+          name: craft-os-unsigned-ipa
+          path: ${{ runner.temp }}/craft-os-unsigned.ipa
+          retention-days: 30
