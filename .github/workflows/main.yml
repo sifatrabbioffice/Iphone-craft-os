@@ -11,8 +11,15 @@ jobs:
   build:
     runs-on: macos-latest
     steps:
+      - name: Checkout current repo
+        uses: actions/checkout@v4
+
       - name: Download craft-os from GitHub (for icons)
         uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: storytold/craft-os
+          path: _craft-os
 
       - name: Download, verify and extract all apps
         run: |
@@ -41,7 +48,6 @@ jobs:
             actual=$(shasum -a 256 "/tmp/${filename}" | awk '{print $1}')
             if [ "$actual" != "$expected" ]; then echo "SHA256 mismatch for $app"; exit 1; fi
 
-            # extract straight to apps/<app>/  (no version folder, no nested "web" folder)
             rm -rf "/tmp/x-${app}" && mkdir -p "/tmp/x-${app}"
             unzip -qo "/tmp/${filename}" -d "/tmp/x-${app}"
             root=$(dirname "$(find "/tmp/x-${app}" -name index.html -not -path '*/node_modules/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)")
@@ -56,7 +62,6 @@ jobs:
           echo "Skipped:   $(wc -l < /tmp/skipped.txt)"; cat /tmp/skipped.txt
           [ "$(wc -l < /tmp/ok.txt | tr -d ' ')" -ge 1 ] || { echo "no apps downloaded"; exit 1; }
 
-          # list of installed apps for the launcher
           python3 - <<'PY'
           import json
           ok = open('/tmp/ok.txt').read().split()
@@ -67,14 +72,53 @@ jobs:
         run: |
           cd ios
           mkdir -p Assets.xcassets/AppIcon.appiconset
-          sips -z 1024 1024 ../packages/web/public/icons/designcraft.png --out Assets.xcassets/AppIcon.appiconset/icon.png
+
+          # --- Locate icon directory (try current repo, then _craft-os) ---
+          ICON_SRC=""
+          for d in \
+            "../packages/web/public/icons" \
+            "../_craft-os/packages/web/public/icons" \
+            "../packages/web/icons" \
+            "../_craft-os/packages/web/icons"; do
+            if [ -d "$d" ] && ls "$d"/*.png >/dev/null 2>&1; then
+              ICON_SRC="$d"
+              break
+            fi
+          done
+          echo "ICON_SRC=${ICON_SRC:-<none>}"
+          if [ -n "$ICON_SRC" ]; then ls "$ICON_SRC" | head -50; fi
+
+          # --- App icon (1024x1024) ---
+          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC/designcraft.png" ]; then
+            sips -z 1024 1024 "$ICON_SRC/designcraft.png" --out Assets.xcassets/AppIcon.appiconset/icon.png
+          elif [ -n "$ICON_SRC" ]; then
+            first=$(ls "$ICON_SRC"/*.png | head -1)
+            echo "Using first available icon: $first"
+            sips -z 1024 1024 "$first" --out Assets.xcassets/AppIcon.appiconset/icon.png
+          else
+            echo "No source icons found — generating fallback AppIcon"
+            python3 <<'PY'
+          import struct, zlib
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+          w = h = 1024
+          ihdr = chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+          row  = b'\x00' + bytes([15, 23, 42]) * w   # dark slate blue
+          idat = chunk(b'IDAT', zlib.compress(row * h))
+          png  = b'\x89PNG\r\n\x1a\n' + ihdr + idat + chunk(b'IEND', b'')
+          open('Assets.xcassets/AppIcon.appiconset/icon.png', 'wb').write(png)
+          PY
+          fi
+
           cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
           {"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
           JSON
 
-          # launcher icons
+          # --- Launcher icons (missing ones are hidden by onerror in the HTML) ---
           mkdir -p Www/icons
-          cp ../packages/web/public/icons/*.png Www/icons/
+          if [ -n "$ICON_SRC" ]; then
+            cp "$ICON_SRC"/*.png Www/icons/ 2>/dev/null || true
+          fi
 
           cat > Www/index.html <<'HTML'
           <!doctype html><html><head><meta charset="utf-8">
@@ -100,7 +144,6 @@ jobs:
           import WebKit
           import Network
 
-          // Tiny local HTTP server that serves the bundled "Www" folder (WASM needs http, not file://).
           final class LocalServer {
               static let shared = LocalServer()
               var port: UInt16 = 0
