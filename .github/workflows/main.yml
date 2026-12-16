@@ -38,6 +38,7 @@ jobs:
           echo "Node   : $(node --version)"
           echo "npm    : $(npm --version)"
           xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
 
       - name: Clone craft-os source
         run: |
@@ -64,13 +65,100 @@ jobs:
           set -e
           if [ ! -d packages/web/dist ]; then
             echo "❌ packages/web/dist not found!"
+            ls -la packages/ || true
             exit 1
           fi
           echo "✅ Web build found"
           ls -la packages/web/dist/
 
       # ============================================================
-      # DOWNLOAD & EXTRACT ALL 16 APPS — SKIP ONES WITH NO WEB BUILD
+      # STEP: INSPECT BEFORE CLEANUP
+      # ============================================================
+      - name: Inspect web build structure (before cleanup)
+        working-directory: craft-os/packages/web/dist
+        run: |
+          echo "=== dist root ==="
+          ls -la
+          echo ""
+          echo "=== apps/ (if exists) ==="
+          ls -la apps/ 2>/dev/null || echo "(no apps/ folder yet)"
+          echo ""
+          echo "=== assets/ ==="
+          ls -la assets/ 2>/dev/null || echo "(no assets/ folder)"
+          echo ""
+          echo "=== sample/demo/placeholder anywhere (depth 4) ==="
+          find . -maxdepth 4 \( -iname "*sample*" -o -iname "*demo*" -o -iname "*placeholder*" -o -iname "*example*" \) 2>/dev/null | sort || true
+
+      # ============================================================
+      # STEP: REMOVE SAMPLE / DEMO / PLACEHOLDER FROM DIST
+      # ============================================================
+      - name: Remove sample/demo/placeholder apps from dist
+        working-directory: craft-os/packages/web/dist
+        run: |
+          set -e
+
+          KNOWN_APPS="photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft"
+
+          # 1) Remove any directory matching sample patterns
+          for d in $(find . -maxdepth 4 -type d \( \
+              -iname "*sample*" -o -iname "*demo*" -o -iname "*placeholder*" \
+              -o -iname "*example*" -o -iname "*starter*" -o -iname "*template*" \
+            \) 2>/dev/null); do
+            skip=false
+            for k in $KNOWN_APPS; do
+              case "$d" in
+                */apps/$k|*/apps/$k/*|*/assets/$k|*/assets/$k/*) skip=true; break ;;
+              esac
+            done
+            [ "$skip" = false ] && { echo "  rm -rf: $d"; rm -rf "$d"; }
+          done
+
+          # 2) Remove standalone sample HTML files anywhere in dist
+          find . -maxdepth 3 -type f \( \
+              -iname "*sample*.html" -o -iname "*demo*.html" \
+              -o -iname "*placeholder*.html" -o -iname "*example*.html" \
+            \) 2>/dev/null | while read -r f; do
+            echo "  rm: $f"
+            rm -f "$f"
+          done
+
+          # 3) Inside apps/, remove app-like dirs for unknown apps
+          #    (source bundled a sample app there — delete it)
+          if [ -d "apps" ]; then
+            for d in apps/*/; do
+              [ -d "$d" ] || continue
+              n=$(basename "$d")
+              is_known=false
+              for k in $KNOWN_APPS; do [ "$n" = "$k" ] && is_known=true && break; done
+              if [ "$is_known" = false ] && \
+                 { [ -f "$d/index.html" ] || [ -f "$d/web/index.html" ]; }; then
+                echo "  rm unknown app dir: $d"
+                rm -rf "$d"
+              fi
+            done
+          fi
+
+          # 4) Inside assets/, same treatment
+          if [ -d "assets" ]; then
+            for d in assets/*/; do
+              [ -d "$d" ] || continue
+              n=$(basename "$d")
+              is_known=false
+              for k in $KNOWN_APPS; do [ "$n" = "$k" ] && is_known=true && break; done
+              if [ "$is_known" = false ] && \
+                 { [ -f "$d/index.html" ] || [ -f "$d/web/index.html" ]; }; then
+                echo "  rm asset app-like dir: $d"
+                rm -rf "$d"
+              fi
+            done
+          fi
+
+          echo ""
+          echo "=== AFTER cleanup: dist tree (depth 3) ==="
+          find . -maxdepth 3 -type d | sort | head -150
+
+      # ============================================================
+      # DOWNLOAD & EXTRACT ALL 16 APPS (unchanged logic)
       # ============================================================
       - name: Download and extract offline apps
         working-directory: craft-os/packages/web/dist
@@ -78,6 +166,7 @@ jobs:
           set -e
           mkdir -p apps
           cd apps
+
           : > /tmp/ok.txt
           : > /tmp/skipped.txt
 
@@ -92,18 +181,17 @@ jobs:
             if ! curl -fsSL \
               "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/SHA256SUMS.txt" \
               -o "$sums_file"; then
-              echo "⚠️  $app: no release — SKIPPING"
+              echo "⚠️  $app: no release / SHA256SUMS.txt — SKIPPING"
               echo "$app" >> /tmp/skipped.txt
               continue
             fi
 
             line=$(grep -iE "${app}-web-[0-9]+\.[0-9]+\.[0-9]+\.zip" "$sums_file" | head -1 || true)
-            if [ -z "$line" ]; then
-              line=$(grep -iE "${app}.*web.*\.zip" "$sums_file" | head -1 || true)
-            fi
+            [ -z "$line" ] && line=$(grep -iE "${app}.*web.*\.zip" "$sums_file" | head -1 || true)
 
             if [ -z "$line" ]; then
-              echo "⚠️  $app: NO web build — SKIPPING"
+              echo "⚠️  $app: NO web build in release — SKIPPING"
+              awk '{print "     - " $2}' "$sums_file" | head -30
               echo "$app" >> /tmp/skipped.txt
               continue
             fi
@@ -111,7 +199,9 @@ jobs:
             filename=$(echo "$line" | awk '{print $2}')
             version=$(echo "$filename" | sed -E "s/.*-web-([0-9]+\.[0-9]+\.[0-9]+)\.zip/\1/")
             expected_hash=$(echo "$line" | awk '{print $1}')
-            echo "   file=$filename version=$version"
+
+            echo "   file    : $filename"
+            echo "   version : $version"
 
             if ! curl -fsSL \
               "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/${filename}" \
@@ -122,13 +212,11 @@ jobs:
             fi
 
             actual_hash=$(shasum -a 256 "$filename" | awk '{print $1}')
-            if [ "$actual_hash" != "$expected_hash" ]; then
-              echo "❌ $app: SHA256 mismatch"
-              exit 1
-            fi
+            [ "$actual_hash" != "$expected_hash" ] && { echo "❌ $app: SHA256 mismatch"; exit 1; }
+            echo "   ✅ SHA256 verified"
 
             if ! unzip -tq "$filename" >/dev/null 2>&1; then
-              echo "❌ $app: bad zip"
+              echo "❌ $app: not a valid zip"
               exit 1
             fi
 
@@ -145,22 +233,76 @@ jobs:
           }
           EOF
 
-            echo "   ✅ $app v${version}"
+            echo "   ✅ $app v${version} extracted"
             echo "$app" >> /tmp/ok.txt
           done
 
-          echo "✅ Succeeded: $(wc -l < /tmp/ok.txt | tr -d ' ') apps"
-          echo "⚠️  Skipped: $(wc -l < /tmp/skipped.txt | tr -d ' ') apps"
+          echo "=========================================="
+          echo "DOWNLOAD SUMMARY"
+          echo "=========================================="
+          echo "✅ Succeeded: $(wc -l < /tmp/ok.txt) apps"
+          cat /tmp/ok.txt | sed 's/^/   ✓ /'
+          echo "⚠️  Skipped  : $(wc -l < /tmp/skipped.txt) apps"
           cat /tmp/skipped.txt | sed 's/^/   - /'
 
           ok_count=$(wc -l < /tmp/ok.txt | tr -d ' ')
           if [ "$ok_count" -lt "${MIN_REQUIRED_APPS}" ]; then
-            echo "❌ Only $ok_count apps, need ${MIN_REQUIRED_APPS}"
+            echo "❌ Only $ok_count apps succeeded, minimum: ${MIN_REQUIRED_APPS}"
             exit 1
           fi
 
       # ============================================================
-      # GENERATE MANIFEST WITH REAL VERSIONS
+      # STEP: COMPATIBILITY PATHS (symlink + redirect)
+      # ============================================================
+      - name: Create compatibility access paths for apps
+        working-directory: craft-os/packages/web/dist/apps
+        run: |
+          set -e
+          APPS="photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft"
+
+          for app in $APPS; do
+            [ -d "$app" ] || { echo "⚠️  $app: not present"; continue; }
+
+            version=""
+            for d in "$app"/*/; do
+              [ -d "$d" ] || continue
+              v=$(basename "$d")
+              if echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+                version="$v"; break
+              fi
+            done
+
+            [ -n "$version" ] || { echo "⚠️  $app: no version dir"; continue; }
+            [ -d "$app/$version/web" ] || { echo "⚠️  $app: no web dir"; continue; }
+            [ -f "$app/$version/web/index.html" ] || { echo "⚠️  $app: no web/index.html"; continue; }
+
+            # Symlink: apps/{id}/web -> {version}/web
+            if [ ! -e "$app/web" ]; then
+              ln -s "$version/web" "$app/web"
+              echo "   ✅ $app/web -> $version/web"
+            fi
+
+            # Redirect HTML at apps/{id}/index.html
+            if [ ! -f "$app/index.html" ]; then
+              cat > "$app/index.html" <<EOF
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <meta charset="utf-8">
+            <title>${app}</title>
+            <meta http-equiv="refresh" content="0; url=./${version}/web/index.html">
+          </head>
+          <body>
+            <script>location.replace('./${version}/web/index.html');</script>
+          </body>
+          </html>
+          EOF
+              echo "   ✅ $app/index.html redirect"
+            fi
+          done
+
+      # ============================================================
+      # GENERATE MANIFEST (with latest-version sort)
       # ============================================================
       - name: Generate offline apps manifest
         working-directory: craft-os/packages/web/dist/apps
@@ -169,6 +311,7 @@ jobs:
           node - <<'EOF'
           const fs = require('fs');
           const path = require('path');
+
           const appsDir = process.cwd();
           const appIds = [
             'photocraft','lightcraft','filmcraft','effectcraft',
@@ -176,254 +319,100 @@ jobs:
             'gridcraft','wordcraft','deckcraft','pdfcraft',
             'cadcraft','texturecraft','materialcraft','soundcraft'
           ];
+
           const manifest = {
             version: '1.0.0',
             generatedAt: new Date().toISOString(),
             apps: [],
             skipped: []
           };
+
           for (const id of appIds) {
             const appDir = path.join(appsDir, id);
             if (!fs.existsSync(appDir)) {
               manifest.skipped.push(id);
+              console.log(`⚠️  ${id}: not present`);
               continue;
             }
             const entries = fs.readdirSync(appDir, { withFileTypes: true })
-              .filter(e => e.isDirectory() && /^\d+\.\d+\.\d+/.test(e.name));
+              .filter(e => e.isDirectory() && /^\d+\.\d+\.\d+/.test(e.name))
+              .map(e => e.name)
+              .sort((a, b) => {
+                const av = a.split('.').map(Number);
+                const bv = b.split('.').map(Number);
+                return bv[0]-av[0] || bv[1]-av[1] || bv[2]-av[2];
+              });
+
             if (entries.length === 0) {
               manifest.skipped.push(id);
+              console.log(`⚠️  ${id}: no version dir`);
               continue;
             }
-            const version = entries[0].name;
+            const version = entries[0];
             manifest.apps.push({
               id,
               version,
-              webPath: `/apps/${id}/${version}/web/index.html`
+              webPath: `/apps/${id}/${version}/web/index.html`,
+              directPath: `/apps/${id}/index.html`,
+              webSymlink: `/apps/${id}/web/index.html`,
             });
             console.log(`✅ ${id} @ ${version}`);
           }
-          fs.writeFileSync(
-            path.join(appsDir, 'manifest.json'),
-            JSON.stringify(manifest, null, 2)
-          );
-          console.log(`📦 ${manifest.apps.length} available, ${manifest.skipped.length} skipped`);
+
+          fs.writeFileSync(path.join(appsDir, 'manifest.json'),
+            JSON.stringify(manifest, null, 2));
+          console.log(`\n📦 ${manifest.apps.length} apps, ${manifest.skipped.length} skipped`);
           EOF
+          cat manifest.json
 
       # ============================================================
-      # FIX SAMPLE REFS + INJECT RUNTIME PATCH
-      # This is the critical fix — makes the launcher load real apps
-      # instead of assets/sample.html
+      # VERIFY MANIFEST + NO SAMPLES REMAIN
       # ============================================================
-      - name: Fix sample app references and inject offline patch
+      - name: Verify manifest paths exist on disk
         working-directory: craft-os/packages/web/dist
         run: |
           set -e
-
-          echo "════════════════════════════════════════"
-          echo "DIAGNOSTIC — find sample files"
-          echo "════════════════════════════════════════"
-
-          echo "▸ Non-app HTML files in dist:"
-          find . -maxdepth 3 -name "*.html" -not -path "./apps/*" -type f 2>/dev/null | sort || true
-
-          echo ""
-          echo "▸ Sample/demo/placeholder files:"
-          find . -type f \( -iname "*sample*" -o -iname "*demo*" -o -iname "*placeholder*" -o -iname "*welcome*" \) -not -path "./apps/*" 2>/dev/null | sort || true
-
-          echo ""
-          echo "▸ assets/ folder:"
-          ls -la assets/ 2>/dev/null | head -40 || echo "  (none)"
-
-          echo ""
-          echo "▸ References in built JS:"
-          grep -rohE "['\"][^'\"]*(sample|demo|placeholder)[^'\"]*\.(html|js)['\"]" . --include="*.js" 2>/dev/null | sort -u | head -10 || echo "  (none)"
-          grep -roh "1\.0\.0-offline" . --include="*.js" 2>/dev/null | head -3 || echo "  (no 1.0.0-offline)"
-
-          echo ""
-          echo "════════════════════════════════════════"
-          echo "REMOVE SAMPLE FILES"
-          echo "════════════════════════════════════════"
-
-          # Remove sample HTML files (but keep index.html and anything under apps/)
-          find . -maxdepth 3 -type f \
-            \( -iname "*sample*.html" -o -iname "*demo*.html" -o -iname "*placeholder*.html" -o -iname "*welcome*.html" \) \
-            -not -path "./apps/*" \
-            -not -name "index.html" \
-            -delete 2>/dev/null || true
-
-          # Remove sample subdirs
-          find . -maxdepth 2 -type d \
-            \( -iname "sample*" -o -iname "demo*" -o -iname "placeholder*" -o -iname "welcome*" \) \
-            -not -path "./apps/*" \
-            -exec rm -rf {} + 2>/dev/null || true
-
-          echo "✅ Sample files removed"
-
-          echo ""
-          echo "════════════════════════════════════════"
-          echo "INJECT RUNTIME PATCH INTO INDEX.HTML"
-          echo "════════════════════════════════════════"
-
           node - <<'EOF'
           const fs = require('fs');
-
+          const path = require('path');
           const manifest = JSON.parse(fs.readFileSync('apps/manifest.json', 'utf8'));
-
-          if (manifest.apps.length === 0) {
-            console.error('❌ manifest has 0 apps');
-            process.exit(1);
-          }
-
-          const versionMap = {};
+          let ok = 0, bad = 0;
           for (const app of manifest.apps) {
-            versionMap[app.id] = app.version;
+            const rel = app.webPath.replace(/^\//, '');
+            const full = path.join(process.cwd(), rel);
+            if (fs.existsSync(full)) { ok++; }
+            else { bad++; console.log(`❌ MISSING: ${app.webPath}`); }
           }
-          const defaultApp = manifest.apps[0];
-          const defaultUrl = `/apps/${defaultApp.id}/${defaultApp.version}/web/index.html`;
-
-          const patchScript = `
-<script>
-(function() {
-  'use strict';
-  window.__APP_VERSIONS__ = ${JSON.stringify(versionMap)};
-  window.__DEFAULT_APP_URL__ = ${JSON.stringify(defaultUrl)};
-  window.__OFFLINE_MODE__ = true;
-  console.log('[CraftOS Offline] Patch active. Apps:', Object.keys(window.__APP_VERSIONS__).length);
-
-  // ---- Patch fetch ----
-  const origFetch = window.fetch;
-  window.fetch = function(input, init) {
-    let url = typeof input === 'string' ? input : (input && input.url) || '';
-    let modified = false;
-
-    if (url.indexOf('1.0.0-offline') !== -1) {
-      const m = url.match(/\\/apps\\/([^\\/]+)\\/1\\.0\\.0-offline/);
-      if (m && window.__APP_VERSIONS__[m[1]]) {
-        url = url.replace('1.0.0-offline', window.__APP_VERSIONS__[m[1]]);
-        modified = true;
-        console.log('[Patch] version fix:', url);
-      }
-    }
-
-    if (url.match(/\\/assets\\/(sample|demo|placeholder)[^\\/]*\\.html/)) {
-      url = window.__DEFAULT_APP_URL__;
-      modified = true;
-      console.log('[Patch] sample fix:', url);
-    }
-
-    if (modified) {
-      if (typeof input === 'string') input = url;
-      else if (input && input.url) input = new Request(url, input);
-    }
-    return origFetch.call(this, input, init);
-  };
-
-  // ---- Patch iframe.src ----
-  try {
-    const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
-    if (desc && desc.set) {
-      const origSet = desc.set;
-      Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
-        set: function(v) {
-          if (v && v.indexOf('1.0.0-offline') !== -1) {
-            const m = v.match(/\\/apps\\/([^\\/]+)\\/1\\.0\\.0-offline/);
-            if (m && window.__APP_VERSIONS__[m[1]]) {
-              v = v.replace('1.0.0-offline', window.__APP_VERSIONS__[m[1]]);
-              console.log('[Patch] iframe version:', v);
-            }
-          }
-          if (v && v.match(/\\/assets\\/(sample|demo|placeholder)/)) {
-            v = window.__DEFAULT_APP_URL__;
-            console.log('[Patch] iframe sample:', v);
-          }
-          return origSet.call(this, v);
-        },
-        get: function() { return desc.get.call(this); }
-      });
-    }
-  } catch(e) { console.warn('[Patch] iframe patch failed', e); }
-
-  // ---- Patch window.open ----
-  const origOpen = window.open;
-  window.open = function(url, ...args) {
-    if (url && url.indexOf('1.0.0-offline') !== -1) {
-      const m = url.match(/\\/apps\\/([^\\/]+)\\/1\\.0\\.0-offline/);
-      if (m && window.__APP_VERSIONS__[m[1]]) {
-        url = url.replace('1.0.0-offline', window.__APP_VERSIONS__[m[1]]);
-      }
-    }
-    if (url && url.match(/\\/assets\\/(sample|demo|placeholder)/)) {
-      url = window.__DEFAULT_APP_URL__;
-    }
-    return origOpen.call(this, url, ...args);
-  };
-})();
-</script>
-`;
-
-          // Find main index.html
-          const candidates = ['index.html', 'src/index.html'];
-          let injected = false;
-
-          for (const c of candidates) {
-            if (!fs.existsSync(c)) continue;
-            let content = fs.readFileSync(c, 'utf8');
-            const headMatch = content.match(/<head[^>]*>/i);
-            if (!headMatch) {
-              console.log('  no <head> in', c);
-              continue;
-            }
-            content = content.replace(headMatch[0], headMatch[0] + '\n' + patchScript);
-            fs.writeFileSync(c, content);
-            console.log('✅ Patch injected into:', c);
-            injected = true;
-            break;
-          }
-
-          if (!injected) {
-            console.error('❌ Could not find index.html to inject patch');
-            process.exit(1);
-          }
+          console.log(`Result: ${ok} ok, ${bad} missing, ${manifest.apps.length} total`);
+          if (bad > 0 || manifest.apps.length === 0) process.exit(1);
           EOF
 
-          echo ""
-          echo "════════════════════════════════════════"
-          echo "VERIFY"
-          echo "════════════════════════════════════════"
-
-          app_count=$(find apps -name "index.html" -type f | wc -l | tr -d ' ')
-          echo "Apps with index.html: $app_count"
-
-          if [ "$app_count" -lt "${MIN_REQUIRED_APPS}" ]; then
-            echo "❌ Too few apps: $app_count"
-            exit 1
-          fi
-
-          if grep -q "__APP_VERSIONS__" index.html; then
-            echo "✅ Runtime patch is in index.html"
-          else
-            echo "❌ Runtime patch missing!"
-            exit 1
-          fi
-
-          echo ""
-          echo "▸ Remaining sample files (should be empty):"
-          find . -type f \( -iname "*sample*.html" -o -iname "*demo*.html" \) -not -path "./apps/*" 2>/dev/null || true
-
-          echo ""
-          echo "▸ Final dist structure:"
-          ls -la ./
-          echo ""
-          echo "▸ apps/:"
-          ls apps/
-
-          echo ""
-          echo "✅ Sample cleanup + runtime patch complete"
+      - name: Verify no sample apps remain
+        working-directory: craft-os/packages/web/dist
+        run: |
+          echo "=== Checking for leftover samples ==="
+          remaining=0
+          for pat in sample demo placeholder example starter template; do
+            hits=$(find . -maxdepth 4 -iname "*${pat}*" \
+              -not -path "./apps/photocraft/*" -not -path "./apps/lightcraft/*" \
+              -not -path "./apps/filmcraft/*" -not -path "./apps/effectcraft/*" \
+              -not -path "./apps/anicraft/*" -not -path "./apps/vectorcraft/*" \
+              -not -path "./apps/designcraft/*" -not -path "./apps/figcraft/*" \
+              -not -path "./apps/gridcraft/*" -not -path "./apps/wordcraft/*" \
+              -not -path "./apps/deckcraft/*" -not -path "./apps/pdfcraft/*" \
+              -not -path "./apps/cadcraft/*" -not -path "./apps/texturecraft/*" \
+              -not -path "./apps/materialcraft/*" -not -path "./apps/soundcraft/*" \
+              2>/dev/null || true)
+            if [ -n "$hits" ]; then
+              echo "⚠️  '$pat' still present:"; echo "$hits"; remaining=$((remaining+1))
+            fi
+          done
+          [ "$remaining" -eq 0 ] && echo "✅ No sample apps remain" || echo "⚠️  $remaining groups remain"
 
       # ============================================================
-      # CAPACITOR iOS BUILD
+      # CAPACITOR + iOS BUILD
       # ============================================================
-      - name: Install Capacitor
+      - name: Install Capacitor 8
         working-directory: craft-os
         run: |
           set -e
@@ -439,6 +428,7 @@ jobs:
           set -e
           cat > capacitor.config.ts <<'EOF'
           import { CapacitorConfig } from '@capacitor/cli';
+
           const config: CapacitorConfig = {
             appId: 'com.misakago.craftos',
             appName: 'CraftOS',
@@ -452,10 +442,11 @@ jobs:
               contentInset: 'always',
             },
           };
+
           export default config;
           EOF
 
-      - name: Add iOS platform (CocoaPods mode)
+      - name: Add iOS platform
         working-directory: craft-os
         run: |
           set -e
@@ -467,20 +458,15 @@ jobs:
         run: |
           set -e
           PODFILE="ios/App/Podfile"
-          if [ ! -f "$PODFILE" ]; then
-            echo "❌ Podfile not found!"
-            exit 1
-          fi
+          [ -f "$PODFILE" ] || { echo "❌ Podfile missing"; exit 1; }
           sed -i '' '/^platform :ios/d' "$PODFILE"
           printf "platform :ios, '%s'\n" "${IOS_DEPLOYMENT_TARGET}" \
             | cat - "$PODFILE" > "$PODFILE.tmp" && mv "$PODFILE.tmp" "$PODFILE"
 
           PBXPROJ="ios/App/App.xcodeproj/project.pbxproj"
-          if [ -f "$PBXPROJ" ]; then
-            sed -i '' -E \
-              "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = ${IOS_DEPLOYMENT_TARGET};/g" \
-              "$PBXPROJ"
-          fi
+          [ -f "$PBXPROJ" ] && sed -i '' -E \
+            "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = ${IOS_DEPLOYMENT_TARGET};/g" \
+            "$PBXPROJ"
           cat "$PODFILE"
 
       - name: Install Pods
@@ -496,37 +482,40 @@ jobs:
           set -e
           npx cap sync ios
 
-      - name: Verify patch reached iOS public folder
-        working-directory: craft-os
+      # ============================================================
+      # NEW: Verify apps actually got into iOS public folder
+      # ============================================================
+      - name: Verify apps in iOS bundle after sync
+        working-directory: craft-os/ios/App/App/public
         run: |
-          set -e
-          PUBLIC="ios/App/App/public"
-          if [ ! -f "$PUBLIC/index.html" ]; then
-            echo "❌ iOS public/index.html missing"
+          echo "=== iOS public/ root ==="
+          ls -la
+          echo ""
+          echo "=== apps/ in iOS bundle ==="
+          if [ ! -d "apps" ]; then
+            echo "❌ apps/ NOT synced to iOS bundle!"
             exit 1
           fi
-          if grep -q "__APP_VERSIONS__" "$PUBLIC/index.html"; then
-            echo "✅ Patch present in iOS public/index.html"
-          else
-            echo "❌ Patch missing after sync — cap sync may have overwritten!"
-            echo "   Re-injecting..."
-            node - <<'EOF'
-          const fs = require('fs');
-          const manifest = JSON.parse(fs.readFileSync('packages/web/dist/apps/manifest.json', 'utf8'));
-          const versionMap = {};
-          for (const a of manifest.apps) versionMap[a.id] = a.version;
-          const defaultUrl = manifest.apps[0]
-            ? `/apps/${manifest.apps[0].id}/${manifest.apps[0].version}/web/index.html`
-            : '/';
-          const script = `<script>window.__APP_VERSIONS__=${JSON.stringify(versionMap)};window.__DEFAULT_APP_URL__="${defaultUrl}";window.__OFFLINE_MODE__=true;(function(){const of=window.fetch;window.fetch=function(i,init){let u=typeof i==='string'?i:(i&&i.url)||'';if(u.indexOf('1.0.0-offline')!==-1){const m=u.match(/\\/apps\\/([^\\/]+)\\/1\\.0\\.0-offline/);if(m&&window.__APP_VERSIONS__[m[1]]){u=u.replace('1.0.0-offline',window.__APP_VERSIONS__[m[1]]);if(typeof i==='string')i=u;else if(i&&i.url)i=new Request(u,i);}}if(u.match(/\\/assets\\/(sample|demo|placeholder)/)){u=window.__DEFAULT_APP_URL__;if(typeof i==='string')i=u;else if(i&&i.url)i=new Request(u,i);}return of.call(this,i,init);};})();</script>`;
-          let c = fs.readFileSync('ios/App/App/public/index.html','utf8');
-          if (c.includes('<head>')) {
-            c = c.replace('<head>', '<head>\n' + script);
-            fs.writeFileSync('ios/App/App/public/index.html', c);
-            console.log('✅ Re-injected into iOS public/index.html');
-          }
-          EOF
+          ls -la apps/ | head -40
+          echo ""
+          echo "=== manifest.json ==="
+          if [ ! -f "apps/manifest.json" ]; then
+            echo "❌ manifest.json NOT synced!"
+            exit 1
           fi
+          cat apps/manifest.json | head -40
+          echo ""
+          echo "=== Check each app folder ==="
+          for app in photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft; do
+            if [ -d "apps/$app" ]; then
+              web_exists=$(ls apps/$app/*/web/index.html 2>/dev/null | head -1 || true)
+              if [ -n "$web_exists" ]; then
+                echo "  ✅ $app: $web_exists"
+              else
+                echo "  ⚠️  $app: dir exists but no {version}/web/index.html"
+              fi
+            fi
+          done
 
       - name: Install xcpretty
         run: gem install xcpretty --no-document
@@ -556,15 +545,16 @@ jobs:
           set -e
           products_dir="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos"
           app_path="$(find "$products_dir" -maxdepth 1 -name '*.app' -type d | head -n 1)"
-          if [ -z "$app_path" ]; then
-            echo "❌ No .app bundle"
-            exit 1
-          fi
+          [ -n "$app_path" ] || { echo "❌ No .app bundle"; exit 1; }
+          echo "📦 Found app: $app_path"
+
           mkdir -p "$RUNNER_TEMP/unsigned-ipa/Payload"
           cp -R "$app_path" "$RUNNER_TEMP/unsigned-ipa/Payload/"
+
           cd "$RUNNER_TEMP/unsigned-ipa"
           zip -qry "$RUNNER_TEMP/CraftOS-offline.ipa" Payload
           ls -lh "$RUNNER_TEMP/CraftOS-offline.ipa"
+          echo "✅ IPA created"
 
       - name: Upload offline IPA
         uses: actions/upload-artifact@v4
@@ -584,5 +574,6 @@ jobs:
 
       - name: Show output info
         run: |
-          echo "✅ Offline IPA built with runtime patch applied"
-          echo "Download: Actions → This run → Artifacts"
+          echo "=========================================="
+          echo "✅ Offline IPA build completed!"
+          echo "=========================================="
