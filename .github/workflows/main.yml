@@ -21,6 +21,7 @@ jobs:
       APP_BUNDLE_ID: "com.misakago.craftos"
       GITHUB_OWNER: storytold
       NODE_VERSION: "20.11.1"
+      MIN_REQUIRED_APPS: "8"
 
     steps:
       - name: Checkout this repo
@@ -63,7 +64,7 @@ jobs:
           ls -la packages/web/dist/
 
       # ============================================================
-      # DOWNLOAD & EXTRACT ALL 16 APPS DIRECTLY INTO WEB DIST
+      # DOWNLOAD & EXTRACT ALL 16 APPS — SKIP ONES WITH NO WEB BUILD
       # ============================================================
       - name: Download and extract offline apps
         working-directory: craft-os/packages/web/dist
@@ -72,6 +73,9 @@ jobs:
           mkdir -p apps
           cd apps
 
+          : > /tmp/ok.txt
+          : > /tmp/skipped.txt
+
           APPS="photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft"
 
           for app in $APPS; do
@@ -79,36 +83,49 @@ jobs:
             echo "Processing $app ..."
             echo "=========================================="
 
+            # ---- 1. SHA256SUMS.txt ----
             sums_file="${app}-sums.txt"
             if ! curl -fsSL \
               "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/SHA256SUMS.txt" \
               -o "$sums_file"; then
-              echo "❌ $app: SHA256SUMS.txt download failed"
-              exit 1
+              echo "⚠️  $app: no release / SHA256SUMS.txt — SKIPPING"
+              echo "$app" >> /tmp/skipped.txt
+              continue
             fi
 
-            line=$(grep -E "${app}-web-[0-9]+\.[0-9]+\.[0-9]+\.zip" "$sums_file" | head -1 || true)
+            # ---- 2. Find web zip entry (multiple patterns) ----
+            line=$(grep -iE "${app}-web-[0-9]+\.[0-9]+\.[0-9]+\.zip" "$sums_file" | head -1 || true)
             if [ -z "$line" ]; then
-              echo "❌ $app: no web zip entry in SHA256SUMS.txt"
-              cat "$sums_file"
-              exit 1
+              # fallback: any *.zip with "web" in the name
+              line=$(grep -iE "${app}.*web.*\.zip" "$sums_file" | head -1 || true)
+            fi
+
+            if [ -z "$line" ]; then
+              echo "⚠️  $app: NO web build in release — SKIPPING"
+              echo "   (available assets:)"
+              awk '{print "     - " $2}' "$sums_file" | head -30
+              echo "$app" >> /tmp/skipped.txt
+              continue
             fi
 
             filename=$(echo "$line" | awk '{print $2}')
-            version=$(echo "$filename" | sed -E "s/${app}-web-([0-9]+\.[0-9]+\.[0-9]+)\.zip/\1/")
+            version=$(echo "$filename" | sed -E "s/.*-web-([0-9]+\.[0-9]+\.[0-9]+)\.zip/\1/")
             expected_hash=$(echo "$line" | awk '{print $1}')
 
             echo "   file    : $filename"
             echo "   version : $version"
             echo "   hash    : $expected_hash"
 
+            # ---- 3. Download web zip ----
             if ! curl -fsSL \
               "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/${filename}" \
               -o "$filename"; then
-              echo "❌ $app: web zip download failed"
-              exit 1
+              echo "⚠️  $app: web zip download failed — SKIPPING"
+              echo "$app" >> /tmp/skipped.txt
+              continue
             fi
 
+            # ---- 4. Verify SHA256 ----
             actual_hash=$(shasum -a 256 "$filename" | awk '{print $1}')
             if [ "$actual_hash" != "$expected_hash" ]; then
               echo "❌ $app: SHA256 mismatch!"
@@ -118,15 +135,18 @@ jobs:
             fi
             echo "   ✅ SHA256 verified"
 
+            # ---- 5. Verify zip integrity ----
             if ! unzip -tq "$filename" >/dev/null 2>&1; then
               echo "❌ $app: not a valid zip"
               exit 1
             fi
             echo "   ✅ zip integrity OK"
 
+            # ---- 6. Extract ----
             mkdir -p "${app}/${version}/web"
             unzip -qo "$filename" -d "${app}/${version}/web"
 
+            # ---- 7. current.json ----
             cat > "${app}/current.json" <<EOF
           {
             "app": "${app}",
@@ -138,17 +158,35 @@ jobs:
           EOF
 
             echo "   ✅ $app v${version} extracted"
+            echo "$app" >> /tmp/ok.txt
             echo ""
           done
 
           echo "=========================================="
-          echo "All 16 apps downloaded & extracted"
+          echo "DOWNLOAD SUMMARY"
           echo "=========================================="
-          du -sh .
+          echo "✅ Succeeded: $(wc -l < /tmp/ok.txt) apps"
+          cat /tmp/ok.txt | sed 's/^/   ✓ /'
+          echo ""
+          echo "⚠️  Skipped  : $(wc -l < /tmp/skipped.txt) apps"
+          cat /tmp/skipped.txt | sed 's/^/   - /'
+
+          # Fail if too few apps succeeded
+          ok_count=$(wc -l < /tmp/ok.txt | tr -d ' ')
+          if [ "$ok_count" -lt "${MIN_REQUIRED_APPS}" ]; then
+            echo ""
+            echo "❌ Only $ok_count apps succeeded, minimum required: ${MIN_REQUIRED_APPS}"
+            exit 1
+          fi
+
+          echo ""
+          echo "=========================================="
+          echo "All extracted apps on disk:"
           find . -maxdepth 2 -type d | sort
+          echo "=========================================="
 
       # ============================================================
-      # GENERATE MANIFEST WITH REAL VERSIONS
+      # GENERATE MANIFEST WITH REAL VERSIONS (only succeeded apps)
       # ============================================================
       - name: Generate offline apps manifest
         working-directory: craft-os/packages/web/dist/apps
@@ -169,13 +207,15 @@ jobs:
           const manifest = {
             version: '1.0.0',
             generatedAt: new Date().toISOString(),
-            apps: []
+            apps: [],
+            skipped: []
           };
 
           for (const id of appIds) {
             const appDir = path.join(appsDir, id);
             if (!fs.existsSync(appDir)) {
-              console.warn(`⚠️  ${id}: folder missing`);
+              console.log(`⚠️  ${id}: not present — marked skipped`);
+              manifest.skipped.push(id);
               continue;
             }
 
@@ -183,19 +223,15 @@ jobs:
               .filter(e => e.isDirectory() && /^\d+\.\d+\.\d+/.test(e.name));
 
             if (entries.length === 0) {
-              console.warn(`⚠️  ${id}: no version folder`);
+              console.log(`⚠️  ${id}: no version folder — marked skipped`);
+              manifest.skipped.push(id);
               continue;
             }
 
             const version = entries[0].name;
             const webPath = `/apps/${id}/${version}/web/index.html`;
 
-            manifest.apps.push({
-              id,
-              version,
-              webPath
-            });
-
+            manifest.apps.push({ id, version, webPath });
             console.log(`✅ ${id} @ ${version}`);
           }
 
@@ -204,9 +240,12 @@ jobs:
             JSON.stringify(manifest, null, 2)
           );
 
-          console.log(`\n📦 manifest.json written (${manifest.apps.length} apps)`);
+          console.log(`\n📦 manifest.json written`);
+          console.log(`   available: ${manifest.apps.length} apps`);
+          console.log(`   skipped  : ${manifest.skipped.length} apps`);
           EOF
 
+          echo ""
           cat manifest.json
 
       # ============================================================
@@ -342,11 +381,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload manifest for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-apps-manifest
+          path: craft-os/packages/web/dist/apps/manifest.json
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Show output info
         run: |
           echo "=========================================="
           echo "✅ Offline IPA build completed!"
           echo "File   : CraftOS-offline.ipa"
-          echo "Apps   : 16 offline apps (web bundles)"
+          echo "Apps   : see offline-apps-manifest artifact"
           echo "Download: Actions → This run → Artifacts"
           echo "=========================================="
