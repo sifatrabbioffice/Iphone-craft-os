@@ -13,14 +13,13 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+      - name: Checkout this repo
         uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          # cache: 'npm'  <-- हटा दिया, क्योंकि lock file नहीं है
 
       - name: Cache npm modules
         uses: actions/cache@v4
@@ -30,28 +29,40 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-npm-
 
+      - name: Clone craft-os source
+        run: |
+          git clone --depth 1 https://github.com/Misakago/craft-os.git craft-os
+          cd craft-os
+          git rev-parse HEAD
+
       - name: Install dependencies
+        working-directory: craft-os
         run: npm install
 
       - name: Build web app
+        working-directory: craft-os
         run: npm run build
 
       - name: Install Capacitor
+        working-directory: craft-os
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/ios
 
       - name: Initialize Capacitor
+        working-directory: craft-os
         run: |
           npx cap init "CraftOS" com.misakago.craftos --web-dir packages/web/dist
 
       - name: Add iOS platform
+        working-directory: craft-os
         run: npx cap add ios
 
       - name: Sync iOS platform
+        working-directory: craft-os
         run: npx cap sync ios
 
       - name: Build unsigned iOS app
-        working-directory: ios/App
+        working-directory: craft-os/ios/App
         run: |
           xcodebuild build \
             -workspace App.xcworkspace \
