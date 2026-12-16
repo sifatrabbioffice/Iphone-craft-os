@@ -1,82 +1,119 @@
-name: Build Unsigned iOS IPA
+name: Build unsigned IPA
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      repo:
+        description: "craft-os GitHub repo (owner/name)"
+        required: true
+      ref:
+        description: "Branch"
+        default: main
 
 jobs:
-  build-unsigned-ipa:
+  build:
     runs-on: macos-latest
-    timeout-minutes: 60
     steps:
-      - uses: actions/setup-node@v4
+      - name: Download craft-os from GitHub
+        uses: actions/checkout@v4
         with:
-          node-version: "22"
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: craft-os
 
-      - name: Create connect screen and config
+      - name: Create iOS app
         run: |
-          mkdir -p app/www && cd app
-          npm init -y >/dev/null
-          cat > www/index.html <<'HTML'
-          <!doctype html>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>CraftOS</title>
-          <body style="font:17px -apple-system;padding:80px 24px;background:#1c1b1f;color:#fff">
-          <h2>CraftOS</h2>
-          <p>Daemon link (https://....ts.net)</p>
-          <input id="u" type="url" autocapitalize="off" style="width:100%;font-size:17px;padding:12px;box-sizing:border-box">
-          <button id="go" style="margin-top:12px;font-size:17px;padding:12px 24px">Connect</button>
-          <script>
-            const u = document.getElementById('u');
-            try { u.value = localStorage.getItem('url') || ''; } catch (e) {}
-            document.getElementById('go').onclick = () => {
-              const v = u.value.trim();
-              if (!v.startsWith('https://')) return alert('https:// link dao');
-              try { localStorage.setItem('url', v); } catch (e) {}
-              location.href = v;
-            };
-          </script>
-          HTML
-          cat > capacitor.config.json <<'JSON'
-          {
-            "appId": "com.misakago.craftos",
-            "appName": "CraftOS",
-            "webDir": "www",
-            "server": { "allowNavigation": ["*.ts.net"] }
-          }
+          mkdir -p ios/Sources ios/Assets.xcassets/AppIcon.appiconset
+          sips -z 1024 1024 craft-os/packages/web/public/icons/designcraft.png \
+            --out ios/Assets.xcassets/AppIcon.appiconset/icon.png
+          cat > ios/Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
+          {"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
           JSON
 
-      - name: Add iOS platform
-        working-directory: app
-        run: |
-          npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/ios@8
-          npx cap add ios
+          cat > ios/Sources/App.swift <<'SWIFT'
+          import SwiftUI
+          import WebKit
 
-      - name: Build unsigned app
-        working-directory: app
-        run: |
-          xcodebuild build \
-            -project ios/App/App.xcodeproj \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+          @main
+          struct CraftOSApp: App {
+              var body: some Scene { WindowGroup { ContentView() } }
+          }
 
-      - name: Package IPA
+          struct ContentView: View {
+              @AppStorage("server") private var server = ""
+              @State private var draft = ""
+
+              var body: some View {
+                  if let url = URL(string: server), url.scheme != nil {
+                      ZStack(alignment: .bottomLeading) {
+                          Web(url: url)
+                          Button { draft = server; server = "" } label: {
+                              Image(systemName: "gearshape.fill").padding(10)
+                                  .background(.thinMaterial, in: Circle())
+                          }.padding(8)
+                      }
+                  } else {
+                      VStack(spacing: 16) {
+                          Text("CraftOS server address").font(.headline)
+                          TextField("http://100.x.y.z:8080", text: $draft)
+                              .textFieldStyle(.roundedBorder)
+                              .keyboardType(.URL)
+                              .textInputAutocapitalization(.never)
+                              .autocorrectionDisabled()
+                          Button("Connect") {
+                              server = draft.trimmingCharacters(in: .whitespaces)
+                          }.buttonStyle(.borderedProminent)
+                      }.padding()
+                  }
+              }
+          }
+
+          struct Web: UIViewRepresentable {
+              let url: URL
+              func makeUIView(context: Context) -> WKWebView {
+                  let view = WKWebView()
+                  view.load(URLRequest(url: url))
+                  return view
+              }
+              func updateUIView(_ view: WKWebView, context: Context) {}
+          }
+          SWIFT
+
+          cat > ios/project.yml <<'YML'
+          name: CraftOS
+          options:
+            bundleIdPrefix: com.example
+          targets:
+            CraftOS:
+              type: application
+              platform: iOS
+              deploymentTarget: "16.0"
+              sources: [Sources, Assets.xcassets]
+              settings:
+                ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                TARGETED_DEVICE_FAMILY: "1,2"
+              info:
+                path: Info.plist
+                properties:
+                  UILaunchScreen: {}
+                  NSAppTransportSecurity:
+                    NSAllowsArbitraryLoads: true
+                  NSLocalNetworkUsageDescription: Connect to your CraftOS server
+          YML
+
+      - name: Build
         run: |
-          mkdir -p "$RUNNER_TEMP/ipa/Payload"
-          cp -R "$RUNNER_TEMP"/DerivedData/Build/Products/Release-iphoneos/*.app "$RUNNER_TEMP/ipa/Payload/"
-          cd "$RUNNER_TEMP/ipa"
-          zip -qry "$RUNNER_TEMP/CraftOS-unsigned.ipa" Payload
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+          xcodebuild -project CraftOS.xcodeproj -scheme CraftOS -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/CraftOS.app Payload/
+          zip -qry ../CraftOS-unsigned.ipa Payload
 
       - uses: actions/upload-artifact@v4
         with:
-          name: craftos-ios-unsigned-ipa
-          path: ${{ runner.temp }}/CraftOS-unsigned.ipa
-          if-no-files-found: error
+          name: CraftOS-unsigned-ipa
+          path: CraftOS-unsigned.ipa
