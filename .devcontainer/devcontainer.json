@@ -1,0 +1,19 @@
+{
+  "name": "CraftOS",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "forwardPorts": [
+    7777
+  ],
+  "containerEnv": {
+    "CRAFTOS_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "CRAFTOS_MODEL": "gemini-flash-latest",
+    "CRAFTOS_INSTALL_PARTS": "web"
+  },
+  "secrets": {
+    "CRAFTOS_API_KEY": {
+      "description": "Gemini API key from aistudio.google.com/apikey"
+    }
+  },
+  "postCreateCommand": "git clone --depth 1 https://github.com/Misakago/craft-os.git ~/craft-os && cd ~/craft-os && sed -i 's/LOCAL_HOST\\.test(/okHost(/g; /^function trusted(/i const okHost = (h: string) => LOCAL_HOST.test(h) || h === process.env.CRAFTOS_ALLOW_HOST;' packages/daemon/src/server.ts && npm install && npm run build",
+  "postAttachCommand": "cd ~/craft-os && CRAFTOS_ALLOW_HOST=$CODESPACE_NAME-7777.$GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN npm run start -w @craft-os/daemon"
+}
