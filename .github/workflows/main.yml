@@ -1,7 +1,7 @@
 name: Build Unsigned IPA (CraftOS)
 
 on:
-  workflow_dispatch:          # ম্যানুয়ালি চালানোর জন্য
+  workflow_dispatch: {}        # ✅ ফাঁকা ম্যাপ, YAML সিনট্যাক্স সঠিক
   push:
     branches: [ main ]
     paths:
@@ -10,29 +10,24 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-14        # macOS রানার আবশ্যক (Xcode প্রয়োজন)
+    runs-on: macos-14
 
     steps:
-      # ১. রিপোজিটরি চেকআউট
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ২. Node.js সেটআপ (Quick Start অনুযায়ী Node >= 20)
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      # ৩. ডিপেন্ডেন্সি ইনস্টল
       - name: Install dependencies
         run: npm install
 
-      # ৪. ওয়েব অ্যাপ বিল্ড (Vite → packages/web/dist)
       - name: Build web app
         run: npm run build
 
-      # ৫. Capacitor iOS প্ল্যাটফর্ম যোগ করা (যদি আগে থেকে না থাকে)
-      - name: Add Capacitor iOS platform
+      - name: Add Capacitor iOS platform (if not present)
         run: |
           if [ ! -d "ios" ]; then
             npm install @capacitor/core @capacitor/cli @capacitor/ios
@@ -40,11 +35,9 @@ jobs:
             npx cap add ios
           fi
 
-      # ৬. ওয়েব বিল্ড iOS প্রজেক্টে সিঙ্ক
       - name: Sync Capacitor iOS
         run: npx cap sync ios
 
-      # ৭. Xcode প্রজেক্টে কোড সাইনিং নিষ্ক্রিয় করা
       - name: Disable code signing in Xcode project
         run: |
           python3 - <<'PY'
@@ -54,9 +47,7 @@ jobs:
               print("⚠️ project.pbxproj not found – skipping patch")
               raise SystemExit(0)
           txt = pbx.read_text()
-          # অটোমেটিক সাইনিং বন্ধ করে ম্যানুয়ালে সেট করা
           txt = re.sub(r'CODE_SIGN_STYLE = Automatic;', 'CODE_SIGN_STYLE = Manual;', txt)
-          # টিম আইডি ও আইডেন্টিটি খালি করা
           txt = re.sub(r'DEVELOPMENT_TEAM = [^;]*;', 'DEVELOPMENT_TEAM = "";', txt)
           txt = re.sub(r'CODE_SIGN_IDENTITY = [^;]*;', 'CODE_SIGN_IDENTITY = "";', txt)
           txt = re.sub(r'PROVISIONING_PROFILE_SPECIFIER = [^;]*;', 'PROVISIONING_PROFILE_SPECIFIER = "";', txt)
@@ -64,7 +55,6 @@ jobs:
           print("✅ Xcode project patched for unsigned build")
           PY
 
-      # ৮. আনসাইনড আর্কাইভ তৈরি
       - name: Archive unsigned iOS app
         run: |
           cd ios/App
@@ -80,7 +70,6 @@ jobs:
             DEVELOPMENT_TEAM="" \
             -quiet
 
-      # ৯. .app বের করে IPA প্যাকেজিং
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
@@ -95,7 +84,6 @@ jobs:
           zip -r craft-os-unsigned.ipa Payload/
           ls -lh craft-os-unsigned.ipa
 
-      # ১০. আর্টিফ্যাক্ট আপলোড
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
