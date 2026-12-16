@@ -12,7 +12,7 @@ jobs:
 
     env:
       CRAFTOS_REPO: https://github.com/Misakago/craft-os.git
-      # Daemon-er https address (LLM API URL noy)
+      # Optional: daemon-er https address
       CRAFTOS_DAEMON_URL: ${{ secrets.CRAFTOS_DAEMON_URL }}
 
     steps:
@@ -21,13 +21,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-
-      - name: Check daemon URL
-        run: |
-          case "$CRAFTOS_DAEMON_URL" in
-            https://*) echo "OK" ;;
-            *) echo "CRAFTOS_DAEMON_URL secret (https://...) set koro"; exit 1 ;;
-          esac
 
       - name: Clone craft-os
         run: git clone --depth 1 "$CRAFTOS_REPO" craft-os
@@ -62,7 +55,10 @@ jobs:
             appName: 'CraftOS',
             webDir: 'packages/web/dist',
             ios: { contentInset: 'always' },
-            server: { url: process.env.CRAFTOS_DAEMON_URL },
+            // URL secret thakle daemon theke load hobe, na thakle bundled UI
+            ...(process.env.CRAFTOS_DAEMON_URL
+              ? { server: { url: process.env.CRAFTOS_DAEMON_URL } }
+              : {}),
           };
 
           export default config;
