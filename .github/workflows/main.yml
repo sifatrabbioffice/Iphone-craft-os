@@ -1,579 +1,227 @@
-name: Build Offline iOS IPA with All Apps
+name: Build unsigned IPA (all Craft apps bundled)
 
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: false
+env:
+  GITHUB_OWNER: storytold
+  APPS: "photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft"
 
 jobs:
-  build-offline-ipa:
-    runs-on: macos-26
-    timeout-minutes: 120
-
-    env:
-      CRAFTOS_REPO: https://github.com/Misakago/craft-os.git
-      IOS_DEPLOYMENT_TARGET: "16.0"
-      APP_NAME: "CraftOS"
-      APP_BUNDLE_ID: "com.misakago.craftos"
-      GITHUB_OWNER: storytold
-      NODE_VERSION: "22"
-      CAPACITOR_MAJOR: "8"
-      MIN_REQUIRED_APPS: "8"
-
+  build:
+    runs-on: macos-latest
     steps:
-      - name: Checkout this repo
+      - name: Download craft-os from GitHub (for icons)
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Show toolchain versions
-        run: |
-          echo "Node   : $(node --version)"
-          echo "npm    : $(npm --version)"
-          xcodebuild -version || true
-          xcrun --sdk iphoneos --show-sdk-version || true
-
-      - name: Clone craft-os source
+      - name: Download, verify and extract all apps
         run: |
           set -e
-          git clone --depth 1 "$CRAFTOS_REPO" craft-os
-          cd craft-os
-          git rev-parse HEAD
-
-      - name: Install dependencies
-        working-directory: craft-os
-        run: |
-          set -e
-          npm install
-
-      - name: Build web app
-        working-directory: craft-os
-        run: |
-          set -e
-          npm run build
-
-      - name: Verify web build output
-        working-directory: craft-os
-        run: |
-          set -e
-          if [ ! -d packages/web/dist ]; then
-            echo "❌ packages/web/dist not found!"
-            ls -la packages/ || true
-            exit 1
-          fi
-          echo "✅ Web build found"
-          ls -la packages/web/dist/
-
-      # ============================================================
-      # STEP: INSPECT BEFORE CLEANUP
-      # ============================================================
-      - name: Inspect web build structure (before cleanup)
-        working-directory: craft-os/packages/web/dist
-        run: |
-          echo "=== dist root ==="
-          ls -la
-          echo ""
-          echo "=== apps/ (if exists) ==="
-          ls -la apps/ 2>/dev/null || echo "(no apps/ folder yet)"
-          echo ""
-          echo "=== assets/ ==="
-          ls -la assets/ 2>/dev/null || echo "(no assets/ folder)"
-          echo ""
-          echo "=== sample/demo/placeholder anywhere (depth 4) ==="
-          find . -maxdepth 4 \( -iname "*sample*" -o -iname "*demo*" -o -iname "*placeholder*" -o -iname "*example*" \) 2>/dev/null | sort || true
-
-      # ============================================================
-      # STEP: REMOVE SAMPLE / DEMO / PLACEHOLDER FROM DIST
-      # ============================================================
-      - name: Remove sample/demo/placeholder apps from dist
-        working-directory: craft-os/packages/web/dist
-        run: |
-          set -e
-
-          KNOWN_APPS="photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft"
-
-          # 1) Remove any directory matching sample patterns
-          for d in $(find . -maxdepth 4 -type d \( \
-              -iname "*sample*" -o -iname "*demo*" -o -iname "*placeholder*" \
-              -o -iname "*example*" -o -iname "*starter*" -o -iname "*template*" \
-            \) 2>/dev/null); do
-            skip=false
-            for k in $KNOWN_APPS; do
-              case "$d" in
-                */apps/$k|*/apps/$k/*|*/assets/$k|*/assets/$k/*) skip=true; break ;;
-              esac
-            done
-            [ "$skip" = false ] && { echo "  rm -rf: $d"; rm -rf "$d"; }
-          done
-
-          # 2) Remove standalone sample HTML files anywhere in dist
-          find . -maxdepth 3 -type f \( \
-              -iname "*sample*.html" -o -iname "*demo*.html" \
-              -o -iname "*placeholder*.html" -o -iname "*example*.html" \
-            \) 2>/dev/null | while read -r f; do
-            echo "  rm: $f"
-            rm -f "$f"
-          done
-
-          # 3) Inside apps/, remove app-like dirs for unknown apps
-          #    (source bundled a sample app there — delete it)
-          if [ -d "apps" ]; then
-            for d in apps/*/; do
-              [ -d "$d" ] || continue
-              n=$(basename "$d")
-              is_known=false
-              for k in $KNOWN_APPS; do [ "$n" = "$k" ] && is_known=true && break; done
-              if [ "$is_known" = false ] && \
-                 { [ -f "$d/index.html" ] || [ -f "$d/web/index.html" ]; }; then
-                echo "  rm unknown app dir: $d"
-                rm -rf "$d"
-              fi
-            done
-          fi
-
-          # 4) Inside assets/, same treatment
-          if [ -d "assets" ]; then
-            for d in assets/*/; do
-              [ -d "$d" ] || continue
-              n=$(basename "$d")
-              is_known=false
-              for k in $KNOWN_APPS; do [ "$n" = "$k" ] && is_known=true && break; done
-              if [ "$is_known" = false ] && \
-                 { [ -f "$d/index.html" ] || [ -f "$d/web/index.html" ]; }; then
-                echo "  rm asset app-like dir: $d"
-                rm -rf "$d"
-              fi
-            done
-          fi
-
-          echo ""
-          echo "=== AFTER cleanup: dist tree (depth 3) ==="
-          find . -maxdepth 3 -type d | sort | head -150
-
-      # ============================================================
-      # DOWNLOAD & EXTRACT ALL 16 APPS (unchanged logic)
-      # ============================================================
-      - name: Download and extract offline apps
-        working-directory: craft-os/packages/web/dist
-        run: |
-          set -e
-          mkdir -p apps
-          cd apps
-
+          mkdir -p ios/Sources ios/Www/apps
+          cd ios/Www/apps
           : > /tmp/ok.txt
           : > /tmp/skipped.txt
 
-          APPS="photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft"
-
           for app in $APPS; do
-            echo "=========================================="
-            echo "Processing $app ..."
-            echo "=========================================="
-
-            sums_file="${app}-sums.txt"
-            if ! curl -fsSL \
-              "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/SHA256SUMS.txt" \
-              -o "$sums_file"; then
-              echo "⚠️  $app: no release / SHA256SUMS.txt — SKIPPING"
-              echo "$app" >> /tmp/skipped.txt
-              continue
+            echo "== $app =="
+            if ! curl -fsSL "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/SHA256SUMS.txt" -o "/tmp/${app}-sums.txt"; then
+              echo "SKIP $app (no release)"; echo "$app" >> /tmp/skipped.txt; continue
             fi
-
-            line=$(grep -iE "${app}-web-[0-9]+\.[0-9]+\.[0-9]+\.zip" "$sums_file" | head -1 || true)
-            [ -z "$line" ] && line=$(grep -iE "${app}.*web.*\.zip" "$sums_file" | head -1 || true)
-
+            line=$(grep -iE "${app}-web-[0-9]+\.[0-9]+\.[0-9]+\.zip" "/tmp/${app}-sums.txt" | head -1 || true)
+            [ -z "$line" ] && line=$(grep -iE "${app}.*web.*\.zip" "/tmp/${app}-sums.txt" | head -1 || true)
             if [ -z "$line" ]; then
-              echo "⚠️  $app: NO web build in release — SKIPPING"
-              awk '{print "     - " $2}' "$sums_file" | head -30
-              echo "$app" >> /tmp/skipped.txt
-              continue
+              echo "SKIP $app (no web build)"; echo "$app" >> /tmp/skipped.txt; continue
             fi
+            filename=$(echo "$line" | awk '{print $2}' | tr -d '*')
+            expected=$(echo "$line" | awk '{print $1}')
 
-            filename=$(echo "$line" | awk '{print $2}')
-            version=$(echo "$filename" | sed -E "s/.*-web-([0-9]+\.[0-9]+\.[0-9]+)\.zip/\1/")
-            expected_hash=$(echo "$line" | awk '{print $1}')
-
-            echo "   file    : $filename"
-            echo "   version : $version"
-
-            if ! curl -fsSL \
-              "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/${filename}" \
-              -o "$filename"; then
-              echo "⚠️  $app: download failed — SKIPPING"
-              echo "$app" >> /tmp/skipped.txt
-              continue
+            if ! curl -fsSL "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/${filename}" -o "/tmp/${filename}"; then
+              echo "SKIP $app (download failed)"; echo "$app" >> /tmp/skipped.txt; continue
             fi
+            actual=$(shasum -a 256 "/tmp/${filename}" | awk '{print $1}')
+            if [ "$actual" != "$expected" ]; then echo "SHA256 mismatch for $app"; exit 1; fi
 
-            actual_hash=$(shasum -a 256 "$filename" | awk '{print $1}')
-            [ "$actual_hash" != "$expected_hash" ] && { echo "❌ $app: SHA256 mismatch"; exit 1; }
-            echo "   ✅ SHA256 verified"
-
-            if ! unzip -tq "$filename" >/dev/null 2>&1; then
-              echo "❌ $app: not a valid zip"
-              exit 1
-            fi
-
-            mkdir -p "${app}/${version}/web"
-            unzip -qo "$filename" -d "${app}/${version}/web"
-
-            cat > "${app}/current.json" <<EOF
-          {
-            "app": "${app}",
-            "version": "${version}",
-            "tag": "v${version}",
-            "web": "${filename}",
-            "installedAt": $(date +%s)
-          }
-          EOF
-
-            echo "   ✅ $app v${version} extracted"
+            # extract straight to apps/<app>/  (no version folder, no nested "web" folder)
+            rm -rf "/tmp/x-${app}" && mkdir -p "/tmp/x-${app}"
+            unzip -qo "/tmp/${filename}" -d "/tmp/x-${app}"
+            root=$(dirname "$(find "/tmp/x-${app}" -name index.html -not -path '*/node_modules/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)")
+            if [ ! -f "$root/index.html" ]; then echo "no index.html in $app"; exit 1; fi
+            mkdir -p "$app"
+            cp -R "$root"/. "$app"/
             echo "$app" >> /tmp/ok.txt
+            echo "OK $app -> apps/$app/index.html"
           done
 
-          echo "=========================================="
-          echo "DOWNLOAD SUMMARY"
-          echo "=========================================="
-          echo "✅ Succeeded: $(wc -l < /tmp/ok.txt) apps"
-          cat /tmp/ok.txt | sed 's/^/   ✓ /'
-          echo "⚠️  Skipped  : $(wc -l < /tmp/skipped.txt) apps"
-          cat /tmp/skipped.txt | sed 's/^/   - /'
+          echo "Succeeded: $(wc -l < /tmp/ok.txt)"; cat /tmp/ok.txt
+          echo "Skipped:   $(wc -l < /tmp/skipped.txt)"; cat /tmp/skipped.txt
+          [ "$(wc -l < /tmp/ok.txt | tr -d ' ')" -ge 1 ] || { echo "no apps downloaded"; exit 1; }
 
-          ok_count=$(wc -l < /tmp/ok.txt | tr -d ' ')
-          if [ "$ok_count" -lt "${MIN_REQUIRED_APPS}" ]; then
-            echo "❌ Only $ok_count apps succeeded, minimum: ${MIN_REQUIRED_APPS}"
-            exit 1
-          fi
+          # list of installed apps for the launcher
+          python3 - <<'PY'
+          import json
+          ok = open('/tmp/ok.txt').read().split()
+          json.dump(ok, open('../apps.json', 'w'))
+          PY
 
-      # ============================================================
-      # STEP: COMPATIBILITY PATHS (symlink + redirect)
-      # ============================================================
-      - name: Create compatibility access paths for apps
-        working-directory: craft-os/packages/web/dist/apps
+      - name: Create iOS app
         run: |
-          set -e
-          APPS="photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft"
+          cd ios
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          sips -z 1024 1024 ../packages/web/public/icons/designcraft.png --out Assets.xcassets/AppIcon.appiconset/icon.png
+          cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
+          {"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+          JSON
 
-          for app in $APPS; do
-            [ -d "$app" ] || { echo "⚠️  $app: not present"; continue; }
+          # launcher icons
+          mkdir -p Www/icons
+          cp ../packages/web/public/icons/*.png Www/icons/
 
-            version=""
-            for d in "$app"/*/; do
-              [ -d "$d" ] || continue
-              v=$(basename "$d")
-              if echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-                version="$v"; break
-              fi
-            done
-
-            [ -n "$version" ] || { echo "⚠️  $app: no version dir"; continue; }
-            [ -d "$app/$version/web" ] || { echo "⚠️  $app: no web dir"; continue; }
-            [ -f "$app/$version/web/index.html" ] || { echo "⚠️  $app: no web/index.html"; continue; }
-
-            # Symlink: apps/{id}/web -> {version}/web
-            if [ ! -e "$app/web" ]; then
-              ln -s "$version/web" "$app/web"
-              echo "   ✅ $app/web -> $version/web"
-            fi
-
-            # Redirect HTML at apps/{id}/index.html
-            if [ ! -f "$app/index.html" ]; then
-              cat > "$app/index.html" <<EOF
-          <!DOCTYPE html>
-          <html>
-          <head>
-            <meta charset="utf-8">
-            <title>${app}</title>
-            <meta http-equiv="refresh" content="0; url=./${version}/web/index.html">
-          </head>
-          <body>
-            <script>location.replace('./${version}/web/index.html');</script>
-          </body>
-          </html>
-          EOF
-              echo "   ✅ $app/index.html redirect"
-            fi
-          done
-
-      # ============================================================
-      # GENERATE MANIFEST (with latest-version sort)
-      # ============================================================
-      - name: Generate offline apps manifest
-        working-directory: craft-os/packages/web/dist/apps
-        run: |
-          set -e
-          node - <<'EOF'
-          const fs = require('fs');
-          const path = require('path');
-
-          const appsDir = process.cwd();
-          const appIds = [
-            'photocraft','lightcraft','filmcraft','effectcraft',
-            'anicraft','vectorcraft','designcraft','figcraft',
-            'gridcraft','wordcraft','deckcraft','pdfcraft',
-            'cadcraft','texturecraft','materialcraft','soundcraft'
-          ];
-
-          const manifest = {
-            version: '1.0.0',
-            generatedAt: new Date().toISOString(),
-            apps: [],
-            skipped: []
-          };
-
-          for (const id of appIds) {
-            const appDir = path.join(appsDir, id);
-            if (!fs.existsSync(appDir)) {
-              manifest.skipped.push(id);
-              console.log(`⚠️  ${id}: not present`);
-              continue;
-            }
-            const entries = fs.readdirSync(appDir, { withFileTypes: true })
-              .filter(e => e.isDirectory() && /^\d+\.\d+\.\d+/.test(e.name))
-              .map(e => e.name)
-              .sort((a, b) => {
-                const av = a.split('.').map(Number);
-                const bv = b.split('.').map(Number);
-                return bv[0]-av[0] || bv[1]-av[1] || bv[2]-av[2];
-              });
-
-            if (entries.length === 0) {
-              manifest.skipped.push(id);
-              console.log(`⚠️  ${id}: no version dir`);
-              continue;
-            }
-            const version = entries[0];
-            manifest.apps.push({
-              id,
-              version,
-              webPath: `/apps/${id}/${version}/web/index.html`,
-              directPath: `/apps/${id}/index.html`,
-              webSymlink: `/apps/${id}/web/index.html`,
+          cat > Www/index.html <<'HTML'
+          <!doctype html><html><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+          <title>CraftOS</title>
+          <style>
+            body{margin:0;font-family:-apple-system,sans-serif;background:#0f172a;color:#fff;padding:env(safe-area-inset-top) 16px 24px}
+            h1{font-size:22px;margin:20px 4px}
+            .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+            a{color:#fff;text-decoration:none;text-align:center;font-size:12px}
+            img{width:100%;border-radius:22%;display:block;margin-bottom:6px}
+          </style></head><body>
+          <h1>CraftOS</h1><div class="grid" id="g"></div>
+          <script>
+            fetch('apps.json').then(r=>r.json()).then(list=>{
+              g.innerHTML=list.map(a=>`<a href="apps/${a}/index.html"><img src="icons/${a}.png" onerror="this.style.visibility='hidden'">${a}</a>`).join('');
             });
-            console.log(`✅ ${id} @ ${version}`);
+          </script></body></html>
+          HTML
+
+          cat > Sources/App.swift <<'SWIFT'
+          import SwiftUI
+          import WebKit
+          import Network
+
+          // Tiny local HTTP server that serves the bundled "Www" folder (WASM needs http, not file://).
+          final class LocalServer {
+              static let shared = LocalServer()
+              var port: UInt16 = 0
+              private var listener: NWListener?
+              private let root = Bundle.main.url(forResource: "Www", withExtension: nil)!
+
+              func start() {
+                  let params = NWParameters.tcp
+                  params.requiredInterfaceType = .loopback
+                  let l = try! NWListener(using: params, on: .any)
+                  l.newConnectionHandler = { [weak self] c in self?.handle(c) }
+                  let sem = DispatchSemaphore(value: 0)
+                  l.stateUpdateHandler = { [weak self] s in
+                      if case .ready = s { self?.port = l.port!.rawValue; sem.signal() }
+                  }
+                  l.start(queue: .global())
+                  listener = l
+                  sem.wait()
+              }
+
+              private func handle(_ c: NWConnection) {
+                  c.start(queue: .global())
+                  c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
+                      guard let self, let data, let req = String(data: data, encoding: .utf8) else { c.cancel(); return }
+                      let line = req.split(separator: "\r\n").first ?? ""
+                      let parts = line.split(separator: " ")
+                      var path = parts.count > 1 ? String(parts[1]) : "/"
+                      if let q = path.firstIndex(of: "?") { path = String(path[..<q]) }
+                      path = path.removingPercentEncoding ?? path
+                      if path.hasSuffix("/") { path += "index.html" }
+                      let file = self.root.appendingPathComponent(path)
+                      guard !path.contains(".."), let body = try? Data(contentsOf: file) else {
+                          c.send(content: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".data(using: .utf8), completion: .contentProcessed { _ in c.cancel() })
+                          return
+                      }
+                      let head = "HTTP/1.1 200 OK\r\nContent-Type: \(Self.mime(file.pathExtension))\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                      var out = head.data(using: .utf8)!; out.append(body)
+                      c.send(content: out, completion: .contentProcessed { _ in c.cancel() })
+                  }
+              }
+
+              static func mime(_ e: String) -> String {
+                  switch e.lowercased() {
+                  case "html": return "text/html; charset=utf-8"
+                  case "js", "mjs": return "text/javascript; charset=utf-8"
+                  case "css": return "text/css"
+                  case "wasm": return "application/wasm"
+                  case "json": return "application/json"
+                  case "png": return "image/png"
+                  case "jpg", "jpeg": return "image/jpeg"
+                  case "svg": return "image/svg+xml"
+                  case "woff2": return "font/woff2"
+                  case "woff": return "font/woff"
+                  case "ttf": return "font/ttf"
+                  case "txt": return "text/plain"
+                  default: return "application/octet-stream"
+                  }
+              }
           }
 
-          fs.writeFileSync(path.join(appsDir, 'manifest.json'),
-            JSON.stringify(manifest, null, 2));
-          console.log(`\n📦 ${manifest.apps.length} apps, ${manifest.skipped.length} skipped`);
-          EOF
-          cat manifest.json
-
-      # ============================================================
-      # VERIFY MANIFEST + NO SAMPLES REMAIN
-      # ============================================================
-      - name: Verify manifest paths exist on disk
-        working-directory: craft-os/packages/web/dist
-        run: |
-          set -e
-          node - <<'EOF'
-          const fs = require('fs');
-          const path = require('path');
-          const manifest = JSON.parse(fs.readFileSync('apps/manifest.json', 'utf8'));
-          let ok = 0, bad = 0;
-          for (const app of manifest.apps) {
-            const rel = app.webPath.replace(/^\//, '');
-            const full = path.join(process.cwd(), rel);
-            if (fs.existsSync(full)) { ok++; }
-            else { bad++; console.log(`❌ MISSING: ${app.webPath}`); }
+          struct Web: UIViewRepresentable {
+              func makeUIView(context: Context) -> WKWebView {
+                  let cfg = WKWebViewConfiguration()
+                  cfg.allowsInlineMediaPlayback = true
+                  cfg.mediaTypesRequiringUserActionForPlayback = []
+                  let v = WKWebView(frame: .zero, configuration: cfg)
+                  v.allowsBackForwardNavigationGestures = true
+                  v.scrollView.contentInsetAdjustmentBehavior = .never
+                  v.load(URLRequest(url: URL(string: "http://127.0.0.1:\(LocalServer.shared.port)/index.html")!))
+                  return v
+              }
+              func updateUIView(_ v: WKWebView, context: Context) {}
           }
-          console.log(`Result: ${ok} ok, ${bad} missing, ${manifest.apps.length} total`);
-          if (bad > 0 || manifest.apps.length === 0) process.exit(1);
-          EOF
 
-      - name: Verify no sample apps remain
-        working-directory: craft-os/packages/web/dist
+          @main
+          struct CraftOSApp: App {
+              init() { LocalServer.shared.start() }
+              var body: some Scene { WindowGroup { Web().ignoresSafeArea() } }
+          }
+          SWIFT
+
+          cat > project.yml <<'YML'
+          name: CraftOS
+          options:
+            bundleIdPrefix: com.example
+          targets:
+            CraftOS:
+              type: application
+              platform: iOS
+              deploymentTarget: "16.0"
+              sources:
+                - Sources
+                - Assets.xcassets
+                - path: Www
+                  type: folder
+                  buildPhase: resources
+              settings:
+                ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                TARGETED_DEVICE_FAMILY: "1,2"
+              info:
+                path: Info.plist
+                properties:
+                  UILaunchScreen: {}
+                  NSAppTransportSecurity:
+                    NSAllowsLocalNetworking: true
+          YML
+
+      - name: Build
         run: |
-          echo "=== Checking for leftover samples ==="
-          remaining=0
-          for pat in sample demo placeholder example starter template; do
-            hits=$(find . -maxdepth 4 -iname "*${pat}*" \
-              -not -path "./apps/photocraft/*" -not -path "./apps/lightcraft/*" \
-              -not -path "./apps/filmcraft/*" -not -path "./apps/effectcraft/*" \
-              -not -path "./apps/anicraft/*" -not -path "./apps/vectorcraft/*" \
-              -not -path "./apps/designcraft/*" -not -path "./apps/figcraft/*" \
-              -not -path "./apps/gridcraft/*" -not -path "./apps/wordcraft/*" \
-              -not -path "./apps/deckcraft/*" -not -path "./apps/pdfcraft/*" \
-              -not -path "./apps/cadcraft/*" -not -path "./apps/texturecraft/*" \
-              -not -path "./apps/materialcraft/*" -not -path "./apps/soundcraft/*" \
-              2>/dev/null || true)
-            if [ -n "$hits" ]; then
-              echo "⚠️  '$pat' still present:"; echo "$hits"; remaining=$((remaining+1))
-            fi
-          done
-          [ "$remaining" -eq 0 ] && echo "✅ No sample apps remain" || echo "⚠️  $remaining groups remain"
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+          xcodebuild -project CraftOS.xcodeproj -scheme CraftOS -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/CraftOS.app Payload/
+          zip -qry ../CraftOS-unsigned.ipa Payload
+          ls -lh ../CraftOS-unsigned.ipa
 
-      # ============================================================
-      # CAPACITOR + iOS BUILD
-      # ============================================================
-      - name: Install Capacitor 8
-        working-directory: craft-os
-        run: |
-          set -e
-          npm install \
-            "@capacitor/core@${CAPACITOR_MAJOR}" \
-            "@capacitor/cli@${CAPACITOR_MAJOR}" \
-            "@capacitor/ios@${CAPACITOR_MAJOR}"
-          npx cap --version
-
-      - name: Create Capacitor config
-        working-directory: craft-os
-        run: |
-          set -e
-          cat > capacitor.config.ts <<'EOF'
-          import { CapacitorConfig } from '@capacitor/cli';
-
-          const config: CapacitorConfig = {
-            appId: 'com.misakago.craftos',
-            appName: 'CraftOS',
-            webDir: 'packages/web/dist',
-            server: {
-              iosScheme: 'capacitor',
-              allowNavigation: ['*'],
-            },
-            ios: {
-              minVersion: '16.0',
-              contentInset: 'always',
-            },
-          };
-
-          export default config;
-          EOF
-
-      - name: Add iOS platform
-        working-directory: craft-os
-        run: |
-          set -e
-          npx cap add ios --packagemanager CocoaPods
-          ls -la ios/App/ || true
-
-      - name: Fix Podfile and Xcode project deployment target
-        working-directory: craft-os
-        run: |
-          set -e
-          PODFILE="ios/App/Podfile"
-          [ -f "$PODFILE" ] || { echo "❌ Podfile missing"; exit 1; }
-          sed -i '' '/^platform :ios/d' "$PODFILE"
-          printf "platform :ios, '%s'\n" "${IOS_DEPLOYMENT_TARGET}" \
-            | cat - "$PODFILE" > "$PODFILE.tmp" && mv "$PODFILE.tmp" "$PODFILE"
-
-          PBXPROJ="ios/App/App.xcodeproj/project.pbxproj"
-          [ -f "$PBXPROJ" ] && sed -i '' -E \
-            "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = ${IOS_DEPLOYMENT_TARGET};/g" \
-            "$PBXPROJ"
-          cat "$PODFILE"
-
-      - name: Install Pods
-        working-directory: craft-os/ios/App
-        run: |
-          set -e
-          rm -rf Pods Podfile.lock build
-          pod install --repo-update
-
-      - name: Sync Capacitor iOS
-        working-directory: craft-os
-        run: |
-          set -e
-          npx cap sync ios
-
-      # ============================================================
-      # NEW: Verify apps actually got into iOS public folder
-      # ============================================================
-      - name: Verify apps in iOS bundle after sync
-        working-directory: craft-os/ios/App/App/public
-        run: |
-          echo "=== iOS public/ root ==="
-          ls -la
-          echo ""
-          echo "=== apps/ in iOS bundle ==="
-          if [ ! -d "apps" ]; then
-            echo "❌ apps/ NOT synced to iOS bundle!"
-            exit 1
-          fi
-          ls -la apps/ | head -40
-          echo ""
-          echo "=== manifest.json ==="
-          if [ ! -f "apps/manifest.json" ]; then
-            echo "❌ manifest.json NOT synced!"
-            exit 1
-          fi
-          cat apps/manifest.json | head -40
-          echo ""
-          echo "=== Check each app folder ==="
-          for app in photocraft lightcraft filmcraft effectcraft anicraft vectorcraft designcraft figcraft gridcraft wordcraft deckcraft pdfcraft cadcraft texturecraft materialcraft soundcraft; do
-            if [ -d "apps/$app" ]; then
-              web_exists=$(ls apps/$app/*/web/index.html 2>/dev/null | head -1 || true)
-              if [ -n "$web_exists" ]; then
-                echo "  ✅ $app: $web_exists"
-              else
-                echo "  ⚠️  $app: dir exists but no {version}/web/index.html"
-              fi
-            fi
-          done
-
-      - name: Install xcpretty
-        run: gem install xcpretty --no-document
-
-      - name: Build unsigned iOS app
-        working-directory: craft-os/ios/App
-        run: |
-          set -e
-          set -o pipefail
-          xcodebuild build \
-            -workspace App.xcworkspace \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_ENTITLEMENTS="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            | xcpretty
-
-      - name: Package unsigned IPA
-        run: |
-          set -e
-          products_dir="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos"
-          app_path="$(find "$products_dir" -maxdepth 1 -name '*.app' -type d | head -n 1)"
-          [ -n "$app_path" ] || { echo "❌ No .app bundle"; exit 1; }
-          echo "📦 Found app: $app_path"
-
-          mkdir -p "$RUNNER_TEMP/unsigned-ipa/Payload"
-          cp -R "$app_path" "$RUNNER_TEMP/unsigned-ipa/Payload/"
-
-          cd "$RUNNER_TEMP/unsigned-ipa"
-          zip -qry "$RUNNER_TEMP/CraftOS-offline.ipa" Payload
-          ls -lh "$RUNNER_TEMP/CraftOS-offline.ipa"
-          echo "✅ IPA created"
-
-      - name: Upload offline IPA
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: craftos-ios-offline-ipa
-          path: ${{ runner.temp }}/CraftOS-offline.ipa
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload manifest
-        uses: actions/upload-artifact@v4
-        with:
-          name: offline-apps-manifest
-          path: craft-os/packages/web/dist/apps/manifest.json
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Show output info
-        run: |
-          echo "=========================================="
-          echo "✅ Offline IPA build completed!"
-          echo "=========================================="
+          name: CraftOS-unsigned-ipa
+          path: CraftOS-unsigned.ipa
