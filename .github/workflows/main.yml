@@ -11,7 +11,6 @@ concurrency:
 
 jobs:
   build-offline-ipa:
-    # macos-26 = default Xcode 26.4.1; Capacitor 8 needs Xcode 26+
     runs-on: macos-26
     timeout-minutes: 120
 
@@ -21,7 +20,6 @@ jobs:
       APP_NAME: "CraftOS"
       APP_BUNDLE_ID: "com.misakago.craftos"
       GITHUB_OWNER: storytold
-      # Capacitor 8 requires Node 22+ (Node 24 + Capacitor 9 would need Xcode 27)
       NODE_VERSION: "22"
       CAPACITOR_MAJOR: "8"
       MIN_REQUIRED_APPS: "8"
@@ -93,7 +91,6 @@ jobs:
             echo "Processing $app ..."
             echo "=========================================="
 
-            # ---- 1. SHA256SUMS.txt ----
             sums_file="${app}-sums.txt"
             if ! curl -fsSL \
               "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/SHA256SUMS.txt" \
@@ -103,7 +100,6 @@ jobs:
               continue
             fi
 
-            # ---- 2. Find web zip entry ----
             line=$(grep -iE "${app}-web-[0-9]+\.[0-9]+\.[0-9]+\.zip" "$sums_file" | head -1 || true)
             if [ -z "$line" ]; then
               line=$(grep -iE "${app}.*web.*\.zip" "$sums_file" | head -1 || true)
@@ -125,7 +121,6 @@ jobs:
             echo "   version : $version"
             echo "   hash    : $expected_hash"
 
-            # ---- 3. Download web zip ----
             if ! curl -fsSL \
               "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/${filename}" \
               -o "$filename"; then
@@ -134,7 +129,6 @@ jobs:
               continue
             fi
 
-            # ---- 4. Verify SHA256 ----
             actual_hash=$(shasum -a 256 "$filename" | awk '{print $1}')
             if [ "$actual_hash" != "$expected_hash" ]; then
               echo "❌ $app: SHA256 mismatch!"
@@ -144,18 +138,15 @@ jobs:
             fi
             echo "   ✅ SHA256 verified"
 
-            # ---- 5. Verify zip integrity ----
             if ! unzip -tq "$filename" >/dev/null 2>&1; then
               echo "❌ $app: not a valid zip"
               exit 1
             fi
             echo "   ✅ zip integrity OK"
 
-            # ---- 6. Extract ----
             mkdir -p "${app}/${version}/web"
             unzip -qo "$filename" -d "${app}/${version}/web"
 
-            # ---- 7. current.json ----
             cat > "${app}/current.json" <<EOF
           {
             "app": "${app}",
@@ -257,7 +248,7 @@ jobs:
           cat manifest.json
 
       # ============================================================
-      # CAPACITOR 8 — stable, Xcode 26 + Node 22 compatible
+      # CAPACITOR 8 — CocoaPods mode
       # ============================================================
       - name: Install Capacitor 8
         working-directory: craft-os
@@ -295,11 +286,13 @@ jobs:
           EOF
           cat capacitor.config.ts
 
-      - name: Add iOS platform
+      - name: Add iOS platform (CocoaPods mode)
         working-directory: craft-os
         run: |
           set -e
-          npx cap add ios
+          npx cap add ios --packagemanager CocoaPods
+          echo "--- ios/App contents ---"
+          ls -la ios/App/ || true
 
       - name: Fix Podfile and Xcode project deployment target
         working-directory: craft-os
@@ -308,6 +301,7 @@ jobs:
           PODFILE="ios/App/Podfile"
           if [ ! -f "$PODFILE" ]; then
             echo "❌ Podfile not found!"
+            ls -la ios/App/ || true
             exit 1
           fi
 
