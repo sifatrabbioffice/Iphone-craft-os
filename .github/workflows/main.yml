@@ -1,4 +1,4 @@
-name: Build Unsigned iOS IPA
+name: Build Unsigned iOS IPA (Fullscreen + English)
 
 on:
   push:
@@ -22,18 +22,20 @@ jobs:
       - name: Checkout this repo
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
-      - name: Cache npm modules
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('**/package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-npm-
+      - name: Select Xcode 26
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Install CocoaPods
+        run: |
+          gem install cocoapods --no-document
+          pod --version
 
       - name: Clone craft-os source
         run: |
@@ -58,11 +60,31 @@ jobs:
             exit 1
           fi
 
-      - name: Install Capacitor
+      - name: Install Capacitor 8
         working-directory: craft-os
-        run: npm install @capacitor/core @capacitor/cli @capacitor/ios
+        run: npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/ios@8
 
-      - name: Create Capacitor config with iOS minVersion
+      - name: Fix viewport and force full-screen (index.html)
+        working-directory: craft-os
+        run: |
+          INDEX="packages/web/dist/index.html"
+          if [ ! -f "$INDEX" ]; then
+            echo "index.html not found at $INDEX" >&2
+            ls -la packages/web/dist/ || true
+            exit 1
+          fi
+
+          # ১. পুরনো viewport মেটা ট্যাগ সরানো
+          sed -i '' -E '/<meta[^>]*name=["'\'']viewport["'\''][^>]*>/d' "$INDEX"
+
+          # ২. সঠিক viewport মেটা ট্যাগ যোগ করা (ফুল-স্ক্রিন, নো জুম)
+          VIEWPORT_META='<meta name="viewport" content="viewport-fit=cover, width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no">'
+          sed -i '' "s|</head>|${VIEWPORT_META}</head>|" "$INDEX"
+
+          echo "--- Updated index.html head ---"
+          grep -A2 -B2 "viewport" "$INDEX" || true
+
+      - name: Create Capacitor config (English + Native WebView sizing)
         working-directory: craft-os
         run: |
           cat > capacitor.config.ts <<'EOF'
@@ -74,6 +96,10 @@ jobs:
             ios: {
               minVersion: '16.0',
               contentInset: 'always',
+              webViewSizing: 'Native',
+              zoomEnabled: false,
+              // ভাষা ইংরেজি নিশ্চিত করতে (যদি অ্যাপে locale রেজলভার থাকে)
+              // appLanguage: 'en', // প্রয়োজন হলে আনকমেন্ট করুন
             },
           };
           export default config;
@@ -81,12 +107,12 @@ jobs:
           echo "--- capacitor.config.ts ---"
           cat capacitor.config.ts
 
-      - name: Add iOS platform (tolerate pod install failure)
+      - name: Add iOS platform
         working-directory: craft-os
         continue-on-error: true
         run: npx cap add ios || echo "cap add ios failed — will fix Podfile next"
 
-      - name: Fix deployment target and reinstall pods
+      - name: Fix Podfile deployment target
         working-directory: craft-os
         run: |
           PODFILE="ios/App/Podfile"
@@ -96,14 +122,12 @@ jobs:
             exit 1
           fi
 
-          # Update or insert 'platform :ios' line in Podfile
           if grep -q "^platform :ios" "$PODFILE"; then
             sed -i '' -E "s/^platform :ios, *'[^']*'/platform :ios, '${IOS_DEPLOYMENT_TARGET}'/" "$PODFILE"
           else
             printf "platform :ios, '%s'\n" "${IOS_DEPLOYMENT_TARGET}" | cat - "$PODFILE" > "$PODFILE.tmp" && mv "$PODFILE.tmp" "$PODFILE"
           fi
 
-          # Update deployment target in Xcode project
           PBXPROJ="ios/App/App.xcodeproj/project.pbxproj"
           if [ -f "$PBXPROJ" ]; then
             sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = ${IOS_DEPLOYMENT_TARGET};/g" "$PBXPROJ"
@@ -115,6 +139,28 @@ jobs:
           cd ios/App
           rm -rf Pods Podfile.lock build
           pod install --repo-update
+
+      - name: Force English language in Info.plist
+        working-directory: craft-os
+        run: |
+          PLIST="ios/App/App/Info.plist"
+          if [ ! -f "$PLIST" ]; then
+            echo "Info.plist not found at $PLIST" >&2
+            exit 1
+          fi
+
+          # ডেভেলপমেন্ট রিজিয়ন ইংরেজি সেট করা
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDevelopmentRegion en" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDevelopmentRegion string en" "$PLIST"
+
+          # শুধু ইংরেজি লোকালাইজেশন অনুমোদন করা
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleLocalizations" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:0 string en" "$PLIST"
+
+          echo "--- Info.plist language keys ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDevelopmentRegion" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleLocalizations" "$PLIST"
 
       - name: Sync Capacitor iOS
         working-directory: craft-os
@@ -135,20 +181,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" \
             DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            | xcpretty || xcodebuild build \
-              -workspace App.xcworkspace \
-              -scheme App \
-              -configuration Release \
-              -sdk iphoneos \
-              -destination 'generic/platform=iOS' \
-              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-              CODE_SIGNING_ALLOWED=NO \
-              CODE_SIGNING_REQUIRED=NO \
-              CODE_SIGN_IDENTITY="" \
-              CODE_SIGN_ENTITLEMENTS="" \
-              DEVELOPMENT_TEAM="" \
-              PROVISIONING_PROFILE_SPECIFIER=""
+            PROVISIONING_PROFILE_SPECIFIER=""
 
       - name: Package unsigned IPA
         run: |
