@@ -14,7 +14,7 @@ jobs:
 
     env:
       CRAFTOS_REPO: https://github.com/Misakago/craft-os.git
-      IOS_DEPLOYMENT_TARGET: "15.0"
+      IOS_DEPLOYMENT_TARGET: "16.0"
       APP_NAME: "CraftOS"
       APP_BUNDLE_ID: "com.misakago.craftos"
 
@@ -72,7 +72,7 @@ jobs:
             appName: 'CraftOS',
             webDir: 'packages/web/dist',
             ios: {
-              minVersion: '15.0',
+              minVersion: '16.0',
               contentInset: 'always',
             },
           };
