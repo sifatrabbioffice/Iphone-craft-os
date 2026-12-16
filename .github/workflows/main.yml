@@ -1,13 +1,17 @@
 name: Build Offline iOS IPA with All Apps
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   build-offline-ipa:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
 
     env:
@@ -75,7 +79,6 @@ jobs:
             echo "Processing $app ..."
             echo "=========================================="
 
-            # ---- 1. SHA256SUMS.txt ----
             sums_file="${app}-sums.txt"
             if ! curl -fsSL \
               "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/SHA256SUMS.txt" \
@@ -84,7 +87,6 @@ jobs:
               exit 1
             fi
 
-            # ---- 2. Extract filename & version from sums ----
             line=$(grep -E "${app}-web-[0-9]+\.[0-9]+\.[0-9]+\.zip" "$sums_file" | head -1 || true)
             if [ -z "$line" ]; then
               echo "❌ $app: no web zip entry in SHA256SUMS.txt"
@@ -100,7 +102,6 @@ jobs:
             echo "   version : $version"
             echo "   hash    : $expected_hash"
 
-            # ---- 3. Download web zip ----
             if ! curl -fsSL \
               "https://github.com/${GITHUB_OWNER}/${app}/releases/latest/download/${filename}" \
               -o "$filename"; then
@@ -108,7 +109,6 @@ jobs:
               exit 1
             fi
 
-            # ---- 4. Verify SHA256 ----
             actual_hash=$(shasum -a 256 "$filename" | awk '{print $1}')
             if [ "$actual_hash" != "$expected_hash" ]; then
               echo "❌ $app: SHA256 mismatch!"
@@ -118,18 +118,15 @@ jobs:
             fi
             echo "   ✅ SHA256 verified"
 
-            # ---- 5. Verify zip integrity ----
             if ! unzip -tq "$filename" >/dev/null 2>&1; then
               echo "❌ $app: not a valid zip"
               exit 1
             fi
             echo "   ✅ zip integrity OK"
 
-            # ---- 6. Extract to apps/{app}/{version}/web ----
             mkdir -p "${app}/${version}/web"
             unzip -qo "$filename" -d "${app}/${version}/web"
 
-            # ---- 7. Write per-app current.json (optional, for debug) ----
             cat > "${app}/current.json" <<EOF
           {
             "app": "${app}",
@@ -182,7 +179,6 @@ jobs:
               continue;
             }
 
-            // version folder = first directory inside appDir
             const entries = fs.readdirSync(appDir, { withFileTypes: true })
               .filter(e => e.isDirectory() && /^\d+\.\d+\.\d+/.test(e.name));
 
