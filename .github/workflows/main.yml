@@ -14,7 +14,7 @@ jobs:
 
     env:
       CRAFTOS_REPO: https://github.com/Misakago/craft-os.git
-      IOS_DEPLOYMENT_TARGET: "15.0"
+      IOS_DEPLOYMENT_TARGET: "16.0"
       APP_NAME: "CraftOS"
       APP_BUNDLE_ID: "com.misakago.craftos"
 
@@ -65,6 +65,16 @@ jobs:
         working-directory: craft-os
         run: npm install @capacitor/core @capacitor/cli @capacitor/ios
 
+      - name: Check Capacitor version
+        working-directory: craft-os
+        run: |
+          echo "--- Capacitor version ---"
+          npx cap --version
+          echo "--- Package.json capacitor deps ---"
+          cat package.json | grep -A5 -B5 capacitor || true
+          echo "--- @capacitor/ios package ---"
+          cat node_modules/@capacitor/ios/package.json | grep -E '"version"|"ios"' || true
+
       - name: Create Capacitor config
         working-directory: craft-os
         run: |
@@ -75,7 +85,7 @@ jobs:
             appName: 'CraftOS',
             webDir: 'packages/web/dist',
             ios: {
-              minVersion: '15.0',
+              minVersion: '16.0',
               contentInset: 'always',
             },
           };
@@ -99,12 +109,9 @@ jobs:
             exit 1
           fi
 
-          # Fix platform version in Podfile
-          if grep -q "^platform :ios" "$PODFILE"; then
-            sed -i '' -E "s/^platform :ios, *'[^']*'/platform :ios, '${IOS_DEPLOYMENT_TARGET}'/" "$PODFILE"
-          else
-            printf "platform :ios, '%s'\n" "${IOS_DEPLOYMENT_TARGET}" | cat - "$PODFILE" > "$PODFILE.tmp" && mv "$PODFILE.tmp" "$PODFILE"
-          fi
+          # Remove existing platform line and add new one at top
+          sed -i '' '/^platform :ios/d' "$PODFILE"
+          printf "platform :ios, '%s'\n" "${IOS_DEPLOYMENT_TARGET}" | cat - "$PODFILE" > "$PODFILE.tmp" && mv "$PODFILE.tmp" "$PODFILE"
 
           # Fix deployment target in Xcode project
           PBXPROJ="ios/App/App.xcodeproj/project.pbxproj"
