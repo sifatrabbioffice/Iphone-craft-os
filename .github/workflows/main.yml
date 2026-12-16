@@ -1,4 +1,4 @@
-name: Build Unsigned iOS IPA
+name: Build Unsigned iOS IPA (Patched)
 
 on:
   push:
@@ -46,8 +46,11 @@ jobs:
         working-directory: craft-os
         run: npm install
 
-      - name: Build the web application
+      - name: Build the web application (with API base injected)
         working-directory: craft-os
+        env:
+          VITE_CRAFTOS_BASE_URL: ${{ secrets.CRAFTOS_BASE_URL }}
+          VITE_CRAFTOS_API_KEY: ${{ secrets.CRAFTOS_API_KEY }}
         run: npm run build
 
       - name: Verify web build output
@@ -63,7 +66,23 @@ jobs:
         working-directory: craft-os
         run: npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/ios@8
 
-      - name: Create Capacitor config
+      - name: Apply @capacitor/ios cold-launch eval patch
+        working-directory: craft-os
+        run: |
+          # The patch file must exist in the repository at:
+          #   patches/@capacitor%2Fios@8.x.x.patch
+          # If it does not exist yet, create it once with:
+          #   npx patch-package @capacitor/ios
+          # after manually applying the fix described in the PR.
+          if [ -d "patches" ]; then
+            npx patch-package
+          else
+            echo "⚠️  patches/ directory not found."
+            echo "⚠️  Skipping patch-package. The cold-launch eval hang may persist."
+            echo "⚠️  Add the @capacitor/ios patch to your repository to fix it."
+          fi
+
+      - name: Create Capacitor config (runtime mode + API base)
         working-directory: craft-os
         run: |
           cat > capacitor.config.ts <<'EOF'
@@ -76,6 +95,22 @@ jobs:
             ios: {
               minVersion: '15.0',
               contentInset: 'always',
+            },
+            // ── Critical for sideloaded builds ──
+            // The app must know where the CraftOS daemon lives.
+            // Set these secrets in GitHub → Settings → Secrets:
+            //   CRAFTOS_BASE_URL  (e.g. https://your-daemon.example.com)
+            //   CRAFTOS_API_KEY   (your API key)
+            server: {
+              url: process.env.CRAFTOS_BASE_URL || undefined,
+              cleartext: false,
+            },
+            plugins: {
+              // Some CraftOS builds read the API base from Capacitor plugin config.
+              CraftOS: {
+                apiBase: process.env.CRAFTOS_BASE_URL || '',
+                runtimeMode: 'local',
+              },
             },
           };
 
